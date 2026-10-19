@@ -1,0 +1,2 @@
+# Preserve accepted V0 source bytes for SHA-256 evidence on Windows checkouts.
+research/nbis_reentry/v0_model.py text eol=lf
