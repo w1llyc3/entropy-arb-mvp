@@ -31,6 +31,27 @@ def calc(data):
     return cycles_and_inventory(s,data["paper_orders"],data["paper_fills"],CID)
 
 
+def fixture_database(path, data=None):
+    """Self-contained synthetic v2 ledger; no runtime imports or migrations."""
+    path.parent.mkdir(parents=True,exist_ok=True)
+    db=sqlite3.connect(path)
+    db.execute('PRAGMA journal_mode=WAL')
+    db.executescript('''
+      CREATE TABLE sessions(id TEXT PRIMARY KEY,rules TEXT,state TEXT,version INTEGER,created REAL,started REAL,ended REAL);
+      CREATE TABLE events(seq INTEGER PRIMARY KEY,session_id TEXT,kind TEXT,observed REAL,payload TEXT);
+      CREATE TABLE paper_orders(id TEXT PRIMARY KEY,session_id TEXT,batch TEXT,venue TEXT,symbol TEXT,side INTEGER,qty TEXT,limit_px TEXT,reduce_only INTEGER,state TEXT,truth_state TEXT,created REAL,edge_bps TEXT);
+      CREATE TABLE paper_fills(order_id TEXT PRIMARY KEY,session_id TEXT,venue TEXT,qty TEXT,price TEXT,fee TEXT,observed REAL,confirmed INTEGER);
+      CREATE TABLE paper_signals(session_id TEXT PRIMARY KEY,payload TEXT);
+      PRAGMA user_version=2;
+    ''')
+    for table,rows in (fixture() if data is None else data).items():
+        for row in rows:
+            keys=list(row)
+            db.execute('INSERT INTO '+table+'('+','.join(keys)+') VALUES('+','.join('?' for _ in keys)+')',[row[k] for k in keys])
+    db.commit()
+    return db
+
+
 def test_cost_mapping():
     assert cost_buffer(COMMON)==D("6.8")
     assert D(4)+cost_buffer(COMMON)==D("10.8")
@@ -171,17 +192,16 @@ def test_reproducible_metrics_and_redaction():
 
 
 def test_sqlite_wal_backup_no_source_mutation(tmp_path):
-    from entropy_arb.workbench import SessionStore
     path=tmp_path/"space in path"/"sessions.sqlite"
-    store=SessionStore(path,now=lambda:123)
-    rules=dict(COMMON,**CANDIDATES[CID],max_loss_usd=5)
-    store.command("create","fixture-key-123",rules=rules)
-    before=path.read_bytes();before_rows=store.db.execute('select count(*) from sessions').fetchone()[0]
+    db=fixture_database(path)
+    before=path.read_bytes();before_wal=path.with_name(path.name+'-wal').read_bytes()
+    before_rows=db.execute('select count(*) from sessions').fetchone()[0]
     data,meta=snapshot_rows(path)
     assert len(data["sessions"])==1 and meta["schema_version"]==2
     assert path.read_bytes()==before
-    assert store.db.execute('select count(*) from sessions').fetchone()[0]==before_rows
-    store.close()
+    assert path.with_name(path.name+'-wal').read_bytes()==before_wal
+    assert db.execute('select count(*) from sessions').fetchone()[0]==before_rows
+    db.close()
 
 
 def test_no_live_imports_or_environment_access():
@@ -199,13 +219,17 @@ def test_package_nonempty_fixture_schema_and_hashes(tmp_path,monkeypatch):
     import zipfile
     from pathlib import Path
     import tools.export_candidate_reports as m
-    data=fixture()
-    monkeypatch.setattr(m,"snapshot_rows",lambda p:(data,dict(status="SYNTHETIC_UNIT_TEST",table_rows={"sessions":1})))
-    run=m.export(Path(__file__).resolve().parents[1],tmp_path/"space output",capital=30)
+    repo=tmp_path/'standalone source';repo.mkdir()
+    # Use an actual synthetic SQLite backup, no fake Git version or snapshot mock.
+    db=fixture_database(repo/'.web/session-workbench/sessions.sqlite')
+    run=m.export(repo,tmp_path/"space output",capital=30)
+    db.close()
     manifest=json.loads((run/"manifest.json").read_text(encoding="utf-8"))
     for name,info in manifest["files"].items():
         assert hashlib.sha256((run/name).read_bytes()).hexdigest()==info["sha256"]
     assert manifest["files"]["round_trips.csv"]["rows"]==1
+    assert manifest['runtime_version']['git_status']=='GIT_UNAVAILABLE'
+    assert manifest['runtime_version']['head'] is None
     with zipfile.ZipFile(str(run)+".zip") as z:
         assert z.testzip() is None
         assert all(not n.endswith(".sqlite") and ".env" not in n for n in z.namelist())
@@ -235,3 +259,52 @@ def test_one_leg_abort_not_counted_as_arbitrage_round_trip():
     t,_,_=evaluate(data)
     assert t["candidate_summary"][0]["complete_round_trips"]==0
     assert t["candidate_summary"][0]["pnl_before_funding_usd"] is not None
+
+
+def test_explicit_state_dir_reads_that_database_not_empty_default(tmp_path):
+    from tools.export_candidate_reports import select_database
+    repo=tmp_path/'repo with spaces';repo.mkdir()
+    empty=fixture_database(repo/'.web/session-workbench/sessions.sqlite',data={})
+    actual=fixture_database(repo/'custom state/sessions.sqlite')
+    a=export(repo,tmp_path/'output',state_dir='custom state')
+    b=export(repo,tmp_path/'output',db_path='custom state/sessions.sqlite')
+    for run in (a,b):
+        m=json.loads((run/'manifest.json').read_text(encoding='utf-8'))
+        assert m['source']['table_rows']['sessions']==1
+        assert m['source']['path']==str((repo/'custom state/sessions.sqlite').resolve())
+    with pytest.raises(ValueError,match='mutually exclusive'):
+        select_database(repo,state_dir='custom',db_path='db.sqlite')
+    actual.close();empty.close()
+
+
+def test_no_automatic_newest_or_multidatabase_merge(tmp_path):
+    repo=tmp_path/'repo';repo.mkdir()
+    default=fixture_database(repo/'.web/session-workbench/sessions.sqlite',data={})
+    newer=fixture_database(repo/'newer/sessions.sqlite')
+    run=export(repo,tmp_path/'output')
+    m=json.loads((run/'manifest.json').read_text(encoding='utf-8'))
+    assert m['source']['selection']=='DEFAULT_STATE_DIR'
+    assert m['source']['table_rows']['sessions']==0
+    newer.close();default.close()
+
+
+def test_missing_explicit_database_not_claimed_empty_or_created(tmp_path):
+    repo=tmp_path/'repo';repo.mkdir()
+    missing=repo/'not found/db.sqlite'
+    run=export(repo,tmp_path/'output',db_path=missing)
+    import csv
+    with (run/'candidate_summary.csv').open(encoding='utf-8-sig',newline='') as f:
+        rows=list(csv.DictReader(f))
+    assert all(r['status']=='INSUFFICIENT_EVIDENCE' for r in rows)
+    assert not missing.exists()
+
+
+def test_git_command_unavailable_preserves_hashes(tmp_path,monkeypatch):
+    from tools.export_candidate_reports import version_evidence
+    import tools.export_candidate_reports as m
+    (tmp_path/'code.py').write_text('pass',encoding='utf-8')
+    def missing(*args,**kwargs):raise FileNotFoundError('git not installed')
+    monkeypatch.setattr(m.subprocess,'check_output',missing)
+    v=version_evidence(tmp_path,['code.py'])
+    assert v['head'] is None and v['git_status']=='GIT_UNAVAILABLE'
+    assert v['source_sha256']['code.py']==hashlib.sha256(b'pass').hexdigest()
