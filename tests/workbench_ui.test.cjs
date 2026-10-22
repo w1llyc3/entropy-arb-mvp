@@ -27,7 +27,7 @@ async function setup() {
   el('zone').value='Asia/Shanghai';el('symbol').value='SNDK';el('run_mode').value='OBSERVATION';el('direction').value='BUY_ENTROPY';
   const buttons=['start','pause','resume','end','reconcile-paper'].map(action=>{const b=new Element();b.dataset.action=action;return b;});
   const fixture={active:null,sessions:[],events:[]};
-  const live={active:null,sessions:[],readiness:{ready:false,blockers:['LIVE_ENV_NOT_CONFIGURED']}};
+  const live={active:null,sessions:[],policy:{direction:'SELL_ENTROPY',entry_net_bps:'4',exit_residual_bps:'2',order_usd:'11',max_inventory_usd:'11',max_unhedged_usd:'11',entry_wait_seconds:3600,max_loss_usd:'.25',slippage_bps:'1'},readiness:{ready:false,blockers:['LIVE_ENV_NOT_CONFIGURED']}};
   const requests=[];
   const overrides=new Map();
   const context=vm.createContext({
@@ -42,6 +42,10 @@ async function setup() {
       else if(url==='/api/assets')value={assets:symbols.map(symbol=>({symbol,label:symbol,state:'PAIRED'}))};
       else if(url==='/api/status')value=fixture;
       else if(url==='/api/live')value=live;
+      else if(url==='/api/live/preview'){
+        const r=JSON.parse(options.body).rules;
+        value={policy:{direction:r.direction,entry_net_bps:r.entry_bps,exit_residual_bps:r.exit_bps,order_usd:r.order_usd,max_inventory_usd:r.max_inventory_usd,max_unhedged_usd:r.max_unhedged_usd,entry_wait_seconds:r.duration_minutes*60,max_loss_usd:r.max_loss_usd,slippage_bps:r.slippage_bps,cost_buffer_bps:2*(r.fee_entropy_bps+r.fee_lighter_bps)+4*r.slippage_bps+r.funding_buffer_bps}};
+      }
       else if(url.startsWith('/api/basis?'))value=basis(new URL('http://test'+url).searchParams.get('symbol'));
       else if(url.startsWith('/api/inventory?'))value=inventory(new URL('http://test'+url).searchParams.get('symbol'));
       else throw Error('Unexpected endpoint '+url);
@@ -114,9 +118,12 @@ test('real mode requires explicit startup, passing gates and SNDK selection',asy
   live.readiness={ready:true,blockers:[]};await vm.runInContext('refresh()',context);
   assert.equal(el('live-start').disabled,true); // Passing gates never authorize.
   el('run_mode').value='REAL_AUTO';el('run_mode').fire('change');
+  await tick();
   assert.equal(el('live-start').disabled,false);
   assert.equal(el('create').disabled,true);
-  assert.equal(el('order_usd').disabled,true); // Real policy is fixed, not PAPER inputs.
+  assert.equal(el('order_usd').disabled,false); // Real parameters are now editable before start.
+  assert.equal(Number(el('max_inventory_usd').value),11);
+  assert.equal(Number(el('max_loss_usd').value),.25);
   el('symbol').value='NBIS';el('symbol').fire('change');await tick();
   assert.equal(el('live-start').disabled,true);
 });
@@ -124,11 +131,29 @@ test('real mode requires explicit startup, passing gates and SNDK selection',asy
 test('real startup posts one session authorization without paper order parameters',async()=>{
   const {el,live,overrides,context,requests}=await setup();
   live.readiness={ready:true,blockers:[]};
-  el('run_mode').value='REAL_AUTO';await vm.runInContext('refresh()',context);
+  el('run_mode').value='REAL_AUTO';el('run_mode').fire('change');await tick();await vm.runInContext('refresh()',context);
   overrides.set('/api/live/start',async()=>({id:'real-one'}));
   await vm.runInContext('liveCommand("start")',context);
-  const writes=requests.filter(r=>r.body!==null);
-  assert.deepEqual(writes,[{url:'/api/live/start',body:{key:'offline-command-key',direction:'BUY_ENTROPY'}}]);
+  const writes=requests.filter(r=>r.url==='/api/live/start');
+  assert.equal(writes.length,1);
+  assert.equal(writes[0].body.key,'offline-command-key');
+  assert.equal(writes[0].body.rules.direction,'BUY_ENTROPY');
+  assert.equal(writes[0].body.rules.max_loss_usd,.25);
+});
+
+test('edited real thresholds are previewed, submitted and editable until startup',async()=>{
+  const {el,live,overrides,context,requests}=await setup();
+  live.readiness={ready:true,blockers:[]};
+  el('run_mode').value='REAL_AUTO';el('run_mode').fire('change');await tick();
+  el('entry_bps').value='8';el('max_loss_usd').value='.15';el('duration_minutes').value='20';
+  el('entry_bps').fire('input');await tick();
+  assert.equal(el('entry_bps').disabled,false);
+  assert.match(el('live-policy').textContent,/≥8 bps/);
+  assert.match(el('live-policy').textContent,/20 分钟/);
+  overrides.set('/api/live/start',async()=>({id:'real'}));
+  await vm.runInContext('liveCommand("start")',context);
+  const r=requests.find(x=>x.url==='/api/live/start').body.rules;
+  assert.equal(r.entry_bps,8);assert.equal(r.max_loss_usd,.15);assert.equal(r.duration_minutes,20);
 });
 
 test('real inventory and fees stay distinct, stale snapshot is labeled',async()=>{

@@ -8,7 +8,7 @@ import threading
 import time
 import uuid
 
-from entropy_arb.auto_single_cycle import POLICY,policy_for
+from entropy_arb.auto_single_cycle import POLICY,policy_for,normalize_policy,policy_from_rules,policy_hash
 from entropy_arb.live_execution import LIVE_ACK
 from entropy_arb.live_transport import read_operator_env
 from entropy_arb.ownership import OwnerLock
@@ -65,7 +65,7 @@ class LiveSessions:
         row=self.db.execute('SELECT * FROM sessions WHERE id=?',(sid,)).fetchone()
         if not row:raise KeyError(sid)
         out=dict(row);out['policy']=json.loads(out['policy']) if out['policy'] else dict(POLICY)
-        if out['policy']!=policy_for(out['policy']['direction']):raise SessionConflict('stored real policy mismatch')
+        if out['policy']!=normalize_policy(out['policy']):raise SessionConflict('stored real policy mismatch')
         return out
 
     def _state(self,sid):return self.directory/self._row(sid)['id']
@@ -113,18 +113,23 @@ class LiveSessions:
         args=[str(self.python),'-m','entropy_arb.auto_live','run','--env-file',str(self.env_file),
               '--state-dir',str(state),'--accept-real-orders',LIVE_ACK,'--direction',self._row(sid)['policy']['direction']]
         if resume:args.append('--resume')
+        policy_path=state/'policy.json'
+        temporary=state/'policy.tmp'
+        temporary.write_text(json.dumps(self._row(sid)['policy'],sort_keys=True),encoding='utf-8')
+        temporary.replace(policy_path)
+        args.extend(['--policy-file',str(policy_path),'--policy-hash',policy_hash(self._row(sid)['policy'])])
         # No shell, no environment changes, no credentials in argv or UI.
         with (state/('worker-'+str(time.time_ns())+'.log')).open('ab') as log:
             self.children[sid]=self.launcher(args,cwd=ROOT,stdin=subprocess.DEVNULL,stdout=log,stderr=log,
                 creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
 
-    def start(self,key,direction='SELL_ENTROPY'):
-        policy=policy_for(direction)
+    def start(self,key,direction='SELL_ENTROPY',*,rules=None):
+        policy=policy_from_rules(rules) if rules is not None else policy_for(direction)
         if not isinstance(key,str) or not 1<=len(key)<=128:raise ValueError('invalid idempotency key')
         with self.lock:
             previous=self.db.execute('SELECT id FROM sessions WHERE key=?',(key,)).fetchone()
             if previous:
-                if self._row(previous['id'])['policy']!=policy:raise SessionConflict('idempotency key reused with a different direction')
+                if self._row(previous['id'])['policy']!=policy:raise SessionConflict('idempotency key reused with different direction or parameters')
                 return self.report(previous['id'])
             snapshot=self.snapshot()
             if snapshot['active']:raise SessionConflict('existing real session requires recovery; no new entry')

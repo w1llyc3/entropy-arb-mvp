@@ -27,6 +27,66 @@ def policy_hash(policy):
     return hashlib.sha256(json.dumps(policy,sort_keys=True).encode()).hexdigest()
 
 
+def normalize_policy(value):
+    """Canonical frozen inputs; editable thresholds never lift the $11 hard cap."""
+    if not isinstance(value,dict) or set(value)-set(POLICY)-{'cost_estimates'} or set(POLICY)-set(value):
+        raise RecoveryRequired('invalid real policy fields')
+    p=dict(value);policy_for(p['direction'])
+    if p['symbol']!='SNDK' or type(p['max_entries']) is not int or p['max_entries']!=1 or type(p['max_exits']) is not int or p['max_exits']!=4:
+        raise RecoveryRequired('SNDK single-cycle policy required')
+    bounds=dict(entry_net_bps=(0,10000),exit_residual_bps=(0,10000),order_usd=('.01',11),
+        max_inventory_usd=('.01',11),max_unhedged_usd=('.01',11),max_loss_usd=('.01',11),
+        cost_buffer_bps=(0,10000),slippage_bps=(0,5))
+    try:
+        for key,(low,high) in bounds.items():
+            raw=p[key]
+            if isinstance(raw,bool) or len(str(raw))>64:raise ValueError()
+            number=D(str(raw))
+            if not number.is_finite() or not D(low)<=number<=D(high):raise ValueError()
+            p[key]=format(number.normalize(),'f')
+        seconds=p['entry_wait_seconds']
+        if type(seconds) is not int or not 60<=seconds<=86400:raise ValueError()
+        if D(p['order_usd'])>min(D(p['max_inventory_usd']),D(p['max_unhedged_usd'])):raise ValueError()
+        if D(p['exit_residual_bps'])>=D(p['entry_net_bps'])+D(p['cost_buffer_bps']):raise ValueError()
+        if D(p['max_loss_usd'])>D(p['max_inventory_usd']):raise ValueError()
+        if 'cost_estimates' in p:
+            estimates=p['cost_estimates']
+            if not isinstance(estimates,dict) or set(estimates)!={'fee_entropy_bps','fee_lighter_bps','funding_buffer_bps'}:raise ValueError()
+            parsed={}
+            for key,raw in estimates.items():
+                if isinstance(raw,bool) or len(str(raw))>64:raise ValueError()
+                n=D(str(raw))
+                if not n.is_finite() or not 0<=n<=1000:raise ValueError()
+                parsed[key]=format(n.normalize(),'f')
+            cost=2*(D(parsed['fee_entropy_bps'])+D(parsed['fee_lighter_bps']))+4*D(p['slippage_bps'])+D(parsed['funding_buffer_bps'])
+            if cost!=D(p['cost_buffer_bps']):raise ValueError()
+            p['cost_estimates']=parsed
+    except Exception:raise RecoveryRequired('invalid real parameters: amounts <= $11, order <= inventory/unhedged, loss <= inventory, slip <=5bps, duration 1..1440min; finite values required') from None
+    return p
+
+
+def policy_from_rules(rules):
+    allowed={'symbol','run_mode','strategy','direction','entry_bps','exit_bps','order_usd','max_inventory_usd',
+        'max_unhedged_usd','duration_minutes','fee_entropy_bps','fee_lighter_bps','slippage_bps','funding_buffer_bps','max_loss_usd'}
+    if not isinstance(rules,dict) or set(rules)-allowed:raise RecoveryRequired('unknown real rule fields')
+    if rules.get('symbol','SNDK')!='SNDK' or rules.get('strategy','SPREAD')!='SPREAD' or rules.get('run_mode','REAL_AUTO')!='REAL_AUTO':
+        raise RecoveryRequired('real SNDK spread session required')
+    p=policy_for(rules.get('direction','SELL_ENTROPY'))
+    for src,dst in dict(entry_bps='entry_net_bps',exit_bps='exit_residual_bps',order_usd='order_usd',
+        max_inventory_usd='max_inventory_usd',max_unhedged_usd='max_unhedged_usd',max_loss_usd='max_loss_usd',slippage_bps='slippage_bps').items():
+        if src in rules:p[dst]=rules[src]
+    try:
+        minutes=rules.get('duration_minutes',60)
+        if isinstance(minutes,bool) or D(str(minutes))!=D(str(minutes)).to_integral_value():raise ValueError()
+        p['entry_wait_seconds']=int(minutes)*60
+        estimates={k:rules.get(k,v) for k,v in dict(fee_entropy_bps='.9',fee_lighter_bps='0',funding_buffer_bps='1').items()}
+        if any(isinstance(v,bool) for v in estimates.values()):raise ValueError()
+        p['cost_estimates']=estimates
+        p['cost_buffer_bps']=str(2*(D(str(estimates['fee_entropy_bps']))+D(str(estimates['fee_lighter_bps'])))+4*D(str(p['slippage_bps']))+D(str(estimates['funding_buffer_bps'])))
+    except Exception:raise RecoveryRequired('invalid real cost or duration inputs') from None
+    return normalize_policy(p)
+
+
 class CycleJournal:
     def __init__(self,path,*,now=time.time):
         self.now=now
@@ -53,16 +113,16 @@ class CycleJournal:
 
 
 class SingleCycle:
-    def __init__(self,journal,backend,*,now=time.time,direction='SELL_ENTROPY'):
+    def __init__(self,journal,backend,*,now=time.time,direction='SELL_ENTROPY',policy=None):
         self.journal,self.backend,self.now=journal,backend,now
-        self.policy=policy_for(direction);self.policy_hash=policy_hash(self.policy)
+        self.policy=normalize_policy(policy if policy is not None else policy_for(direction));self.policy_hash=policy_hash(self.policy)
         self.lock=asyncio.Lock()
 
     def authorize(self,*,live_enabled=False):
         if live_enabled is not True:raise RecoveryRequired("explicit live session authorization required")
         if self.journal.load() is not None:raise RecoveryRequired("existing session; use recover, never reset budget")
         self.journal.save(dict(policy=self.policy,policy_hash=self.policy_hash,state="WAITING",started=self.now(),
-            deadline=self.now()+3600,entry_used=False,entry_disabled=False,exit_count=0,reason=None),"SESSION_AUTHORIZED_ONCE")
+            deadline=self.now()+self.policy['entry_wait_seconds'],entry_used=False,entry_disabled=False,exit_count=0,reason=None),"SESSION_AUTHORIZED_ONCE")
 
     def recover(self):
         s=self.journal.load()
@@ -132,7 +192,7 @@ class SingleCycle:
             return s
         if not any(positions.values()):
             if s["entry_used"] or s["entry_disabled"] or self.now()>=s["deadline"]:return s
-            if entry-D("6.8")<D(4):return s
+            if entry-D(self.policy['cost_buffer_bps'])<D(self.policy['entry_net_bps']):return s
             # Commit lifetime budget before creating intent or invoking transport.
             s.update(entry_used=True,state="ENTRY_INTENT",reason=None)
             self.journal.save(s,"SINGLE_ENTRY_BUDGET_CONSUMED_BEFORE_SEND")
@@ -146,11 +206,12 @@ class SingleCycle:
         if not s["entry_used"]:raise RecoveryRequired("unowned position")
         pnl=view.get("pnl_before_funding")
         pnl=D(str(pnl)) if pnl is not None else None
-        loss=pnl is None or not pnl.is_finite() or pnl<=D("-.25")
+        loss=pnl is None or not pnl.is_finite() or pnl<=-D(self.policy['max_loss_usd'])
         sign=1 if self.policy['direction']=='BUY_ENTROPY' else -1
         imbalanced=positions['entropy']+positions['lighter']!=0 or positions['entropy']*sign<0 or positions['lighter']*sign>0
-        over_cap=any(abs(q)*D(str(view[v+('_ask' if q<0 else '_bid')]))>D(11) for v,q in positions.items())
-        reducing=s["entry_disabled"] or loss or imbalanced or over_cap or exit_edge<=D(2) or self.now()>=s["deadline"]
+        over_cap=any(abs(q)*D(str(view[v+('_ask' if q<0 else '_bid')]))>D(self.policy['max_inventory_usd']) for v,q in positions.items())
+        unhedged=abs(positions['entropy']+positions['lighter'])*max(D(str(view[v+'_ask'])) for v in positions)>D(self.policy['max_unhedged_usd'])
+        reducing=s['entry_disabled'] or loss or imbalanced or over_cap or unhedged or exit_edge<=D(self.policy['exit_residual_bps']) or self.now()>=s['deadline']
         if reducing:
             if s["exit_count"]>=4:
                 s.update(state="RECOVERY_REQUIRED",entry_disabled=True,reason="EXIT_BUDGET_EXHAUSTED")

@@ -20,6 +20,8 @@ from entropy_arb.session_books import SessionBooks
 from entropy_arb.continuity import ClockContinuity
 from web.research_basis import build_research_basis, catalog
 from web.live_sessions import LiveSessions
+from entropy_arb.auto_single_cycle import policy_from_rules,policy_hash
+from entropy_arb.storage import RecoveryRequired
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -170,15 +172,25 @@ def create_app(*, state_dir=None, data_root=None, public_accounts=None, paper_fe
 
     @app.post('/api/live/start')
     def live_start(body: dict = Body(...)):
-        if 'key' not in body or set(body)-{'key','direction'}:raise HTTPException(400,'only startup key and direction are accepted; other real limits are fixed')
+        if 'key' not in body or set(body)-{'key','direction','rules'} or ('rules' in body and 'direction' in body):raise HTTPException(400,'startup key and real rules required; no arbitrary execution arguments')
+        if 'rules' in body and not isinstance(body['rules'],dict):raise HTTPException(400,'real rules must be an object')
         if body.get('direction','SELL_ENTROPY') not in ('BUY_ENTROPY','SELL_ENTROPY'):raise HTTPException(400,'invalid real direction')
         try:
             with app.state.store.lock:
                 if app.state.store.snapshot()['active']:raise SessionConflict('end the observation/PAPER session before starting real execution')
-                return app.state.live.start(body['key'],body.get('direction','SELL_ENTROPY'))
+                return app.state.live.start(body['key'],body.get('direction','SELL_ENTROPY'),rules=body.get('rules'))
         except SessionConflict as exc:raise HTTPException(409,str(exc)) from None
+        except RecoveryRequired as exc:raise HTTPException(400,str(exc)) from None
         except ValueError:raise HTTPException(400,'invalid command') from None
         except Exception:raise HTTPException(409,'real worker launch blocked; inspect retained session status') from None
+
+    @app.post('/api/live/preview')
+    def live_preview(body: dict = Body(...)):
+        if set(body)!={'rules'}:raise HTTPException(400,'rules required')
+        try:
+            policy=policy_from_rules(body['rules'])
+            return dict(policy=policy,policy_hash=policy_hash(policy),real_orders_sent=0)
+        except RecoveryRequired as exc:raise HTTPException(400,str(exc)) from None
 
     @app.post('/api/live/{sid}/{action}')
     def live_transition(sid: str,action: str,body: dict = Body(...)):

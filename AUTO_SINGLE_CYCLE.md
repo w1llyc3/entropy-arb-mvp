@@ -8,6 +8,12 @@ Code availability is not deployment approval or evidence of real fills.
 
 ## Current implemented scope
 
+The numerical values below are defaults. On 8770, entry/exit thresholds, order
+amount, inventory/unhedged limits, duration, cost estimates, limit slippage and
+loss trigger are editable before startup. The complete validated policy is frozen
+in the receipt, hashed worker policy file, controller journal and execution
+ledger. Status/report shows the applied values. Running sessions cannot be edited.
+
 - SNDK only: choose BUY_ENTROPY (buy Entropy / sell Lighter) or SELL_ENTROPY
   (sell Entropy / buy Lighter). Direction is frozen in the session receipt,
   controller policy hash and order ledger. One paired opening for the lifetime of
@@ -17,7 +23,7 @@ Code availability is not deployment approval or evidence of real fills.
   sides: original selling venue ask / original buying venue bid minus one,
   in bps, <=2 bp. Both formulas follow the selected direction. The buffer is an
   assumption, not a promise of net returns; funding is not included in P&L.
-- Opening order and per-venue inventory cap $11, maximum unhedged budget $11.
+- Opening order, per-venue inventory and unhedged budget have a $11 hard ceiling; each is independently editable below it. Order amount must fit both inventory and unhedged budgets.
   The common quantity grid must also satisfy actual minimum quantity/notional.
   The runner never raises $11 to meet an exchange minimum.
 - Entry wait / session deadline 60 minutes. Once expired, no new entry; existing
@@ -102,15 +108,18 @@ production readiness.
 The workbench now exposes `GET /api/live`, `POST /api/live/start`,
 `POST /api/live/{id}/stop`, `POST /api/live/{id}/resume`, and
 `GET /api/live/{id}/report`. The existing loopback / same-origin middleware also
-protects these commands. Start accepts an idempotency key and an allowed direction:
-clients cannot override symbol, limits, env path, executable or worker arguments.
-Reusing a key with a different direction is rejected. Legacy stored sessions keep
+protects these commands. Start accepts an idempotency key and a rules object. The preview endpoint
+`POST /api/live/preview` validates/normalizes the same rules without starting any
+worker. Clients cannot override symbol, the hard monetary ceiling, env path,
+executable or worker arguments.
+Reusing a key with different direction or parameters is rejected. Legacy stored sessions keep
 SELL_ENTROPY when their pre-migration receipt has no policy column value.
 
 Choose SNDK and REAL_AUTO, then click the explicit real-session startup button.
-The direction dropdown remains selectable until real startup; the chosen direction
-is sent to the worker and displayed in its report. Other single-cycle limits are
-displayed separately; editable PAPER parameters do not affect them. Active
+The full form is editable until real startup, then locked to the actual stored
+policy. In REAL_AUTO mode the form is submitted to the real API; in PAPER mode
+it goes to the separate virtual ledger. Mode switching preserves separate drafts.
+The preview explicitly displays the values the real worker will apply. Active
 PAPER/observation sessions and real sessions cannot be
 created concurrently. API status, page load and dashboard restart never authorize
 or launch a real session. Failed/uncertain launch receipts are retained and block
@@ -128,3 +137,19 @@ actual cumulative order quantities, confirmed financial fills, known fees and
 audit events. Snapshots include observation time and stale labels. UNKNOWN and
 incomplete financial data do not become zero fills or zero P&L. DONE proves flat
 quantity at the recorded observation, not final funding/financial settlement.
+
+
+## Editable input contract
+
+Amounts/inventory/unhedged limits: $0.01..$11; order <= both risk budgets.
+Loss trigger: $0.01..inventory limit (default $0.25). Duration: integer
+1..1440 minutes. Limit slippage: 0..5 bps, also enforced before SDK dispatch.
+Entry/exit thresholds must be finite and form a positive gap after cost budget.
+Cost estimates are finite/nonnegative (each <=1000 bps); they are not exchange
+fee overrides. Buffer =2*(Entropy fee + Lighter fee)+4*slippage+funding reserve.
+Actual fees remain separately verified; funding is not declared settled.
+
+The pinned worker accepts --policy-file only for policy.json inside its isolated
+state directory and requires its --policy-hash. API rules are normalized before
+receipt creation. Restart recreates the approved policy file from the receipt;
+changed journal/ledger policies are rejected, never used to reset entry budgets.

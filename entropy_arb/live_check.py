@@ -243,14 +243,15 @@ async def run(args):
                 if operation['state']!='INTENT_COMMITTED':
                     return dict(sent=False,replayed=True,operation=operation)
                 if getattr(args,'_auto_scope',None) is not None:
-                    from .auto_single_cycle import policy_for,policy_hash
+                    from .auto_single_cycle import policy_for,policy_hash,normalize_policy
                     from .auto_live import validate_scope
                     direction=getattr(args,'_auto_direction','SELL_ENTROPY')
-                    if args._auto_scope!=policy_hash(policy_for(direction)):raise RecoveryRequired('automatic policy mismatch')
-                    validate_scope(operation,direction)
+                    auto_policy=normalize_policy(getattr(args,'_auto_policy',None) or policy_for(direction))
+                    if auto_policy['direction']!=direction or args._auto_scope!=policy_hash(auto_policy):raise RecoveryRequired('automatic policy mismatch')
+                    validate_scope(operation,policy=auto_policy)
                     frozen=ledger.get_setting('auto-policy')
-                    if frozen is not None and frozen!=policy_for(direction):raise RecoveryRequired('automatic frozen direction mismatch')
-                    ledger.set_setting('auto-policy',policy_for(direction))
+                    if frozen is not None and frozen!=auto_policy:raise RecoveryRequired('automatic frozen parameters mismatch')
+                    ledger.set_setting('auto-policy',auto_policy)
                 if operation['intent']=='open':
                     extra={}
                     if getattr(args,'_auto_scope',None) is not None:
@@ -406,7 +407,7 @@ async def run(args):
                 check_specs(specs,snapshots,books,rules)
                 if getattr(args,'_auto_scope',None) is not None:
                     from .auto_live import validate_entry_market
-                    validate_entry_market(op,books,getattr(args,'_auto_direction','SELL_ENTROPY'))
+                    validate_entry_market(op,books,policy=auto_policy)
                 await asyncio.wait_for(executor.execute(args.operation),12)
                 errors=await refresh_orders(ledger,adapters)
                 return dict(operation=ledger.operation(args.operation),evidence_errors=errors,settlement_verified=False)
