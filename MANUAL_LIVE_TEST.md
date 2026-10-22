@@ -212,3 +212,10 @@ missing, only an explicitly confirmed reduce-only exit may use that quantity
 evidence. Unknown fees are never recorded as zero, financial settlement remains
 pending, and another entry cannot bypass the single-entry test budget.
 
+
+
+Current minimum-duration policy: 3600 seconds (one hour), replacing the historical
+24h entry prerequisite. Use tools/validate_auto_service.py --seconds 3600 with a
+fresh output path for the isolated automatic worker. Historical 24h commands and
+flags above remain longer optional stress tests, not the current entry minimum.
+One hour does not replace Windows power-event or fresh account verification.

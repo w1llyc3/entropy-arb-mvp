@@ -59,7 +59,7 @@ The existing conservative first-entry evidence is necessary, not a claim that
 unlimited automatic trading is qualified. The separate once-only authorization
 and hard-coded single-cycle policy bound this runner. Before entry, the runner
 automatically refreshes read-only SDK/account/history evidence and retains a
-timestamped artifact, then re-evaluates source, retained 24h soak ledger, actual
+timestamped artifact, then re-evaluates source, retained one-hour-minimum soak ledger, actual
 Windows power events and account identity. Send rechecks this evidence, actual
 signal, depth and $11 cap. Expired entry evidence does not by itself block an
 already-owned inventory reduction after resume.

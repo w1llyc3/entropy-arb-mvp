@@ -10,6 +10,8 @@ import json
 from pathlib import Path
 import time
 
+SOAK_MIN_SECONDS=3600
+
 FILES=('entropy_arb/auto_live.py','entropy_arb/auto_single_cycle.py',
        'entropy_arb/release_gate.py','entropy_arb/live_adapter.py','entropy_arb/live_check.py',
        'entropy_arb/live_execution.py','entropy_arb/live_transport.py','entropy_arb/storage.py',
@@ -20,7 +22,8 @@ FILES=('entropy_arb/auto_live.py','entropy_arb/auto_single_cycle.py',
        'web/workbench.js','web/workbench.html','requirements-live.txt',
        'entropy_arb/account_state.py','entropy_arb/execution_contract.py','entropy_arb/inventory_view.py',
        'requirements.txt','requirements-web.txt','tools/check_live_sdk.py','tools/build_prelive_report.py',
-       'tools/soak_session.py','tools/observe_session_resume.py','tools/prelive_readonly.py')
+       'tools/soak_session.py','tools/observe_session_resume.py','tools/prelive_readonly.py',
+       'tools/auto_worker_fixture.py','tools/validate_auto_service.py')
 
 
 def candidate_digest(root):
@@ -59,19 +62,43 @@ def evaluate(root,paths,*,now=None,accounts=None):
             checks[kind+'_current_source']=False
             data[kind]={}
     soak=data['soak'];resume=data['resume'];reads=data['readonly']
-    checks['session_soak_24h']=bool(soak.get('passed') is True and soak.get('running') is False
-        and soak.get('qualifies_as_24h_soak') is True and soak.get('elapsed_sec',0)>=86400
-        and soak.get('requested_sec',0)>=86400 and soak.get('cycles',0)>=100
-        and soak.get('restarts',0)>0 and soak.get('lost_ack_checks',0)>0
+    auto_soak=soak.get('mode')=='ISOLATED_AUTO_WORKER_SYNTHETIC_EXCHANGE'
+    qualified=any(soak.get(k) is True for k in ('qualifies_as_minimum_soak','qualifies_as_1h_soak','qualifies_as_24h_soak'))
+    fault_coverage=soak.get('cycles',0)>=100 and soak.get('restarts',0)>0 and soak.get('lost_ack_checks',0)>0
+    if auto_soak:
+        cases=soak.get('scenarios',[])
+        if not isinstance(cases,list) or not all(isinstance(s,dict) for s in cases):cases=[]
+        expected={(d,f) for d in ('BUY_ENTROPY','SELL_ENTROPY') for f in ('none','lost_ack','partial','crash','crash_before_submit','unknown','stale','stop','clock')}
+        covered={(s.get('direction'),s.get('fault')) for s in cases if s.get('passed') is True and s.get('positions_flat') is True and s.get('network_attempts')==0}
+        fault_coverage=bool(expected<=covered and cases and all(s.get('passed') is True for s in cases)
+            and cases[-1].get('worker_lifetime_sec',0)>=SOAK_MIN_SECONDS
+            and cases[-1].get('continuous_hold_sec',0)>=SOAK_MIN_SECONDS
+            and soak.get('external_network_allowed') is False)
+    checks['session_soak_min_duration']=bool(soak.get('passed') is True and soak.get('running') is False
+        and qualified and soak.get('elapsed_sec',0)>=SOAK_MIN_SECONDS
+        and soak.get('requested_sec',0)>=SOAK_MIN_SECONDS and fault_coverage
         and soak.get('real_orders_sent')==0 and soak.get('accounts_loaded') is False)
     try:
         began=datetime.fromisoformat(soak['started_utc'].replace('Z','+00:00')).timestamp()
         ended=datetime.fromisoformat(soak['completed_utc'].replace('Z','+00:00')).timestamp()
-        checks['soak_wall_clock_24h']=86400<=ended-began and began<=ended<=now
-        db=read_artifact(root,Path(soak['state_dir'])/'sessions.sqlite','.sqlite')
-        checks['soak_retained_ledger']=hashlib.sha256(db.read_bytes()).hexdigest()==soak['ledger_sha256']
+        checks['soak_wall_clock_min_duration']=SOAK_MIN_SECONDS<=ended-began and began<=ended<=now
+        if auto_soak:
+            checks['soak_retained_ledger']=bool(soak['scenarios'])
+            for i,case in enumerate(soak['scenarios']):
+                hashes=case['retained_ledgers']
+                if len(hashes)<4:raise ValueError('missing process/exchange ledgers')
+                for relative,expected_hash in hashes.items():
+                    case_dir=Path(soak['state_dir'])/f'case-{i:05d}'
+                    db=read_artifact(root,case_dir/relative,'.sqlite')
+                    db.relative_to(case_dir.resolve())
+                    checks['soak_retained_ledger'] &= hashlib.sha256(db.read_bytes()).hexdigest()==expected_hash
+            fixture=hashlib.sha256((Path(root)/'tools/auto_worker_fixture.py').read_bytes()+(Path(root)/'tools/validate_auto_service.py').read_bytes()).hexdigest()
+            checks['soak_retained_ledger'] &= fixture==soak.get('fixture_sha256')
+        else:
+            db=read_artifact(root,Path(soak['state_dir'])/'sessions.sqlite','.sqlite')
+            checks['soak_retained_ledger']=hashlib.sha256(db.read_bytes()).hexdigest()==soak['ledger_sha256']
     except Exception:
-        checks['soak_wall_clock_24h']=False;checks['soak_retained_ledger']=False
+        checks['soak_wall_clock_min_duration']=False;checks['soak_retained_ledger']=False
     try:
         checks['real_windows_resume']=bool(resume.get('passed') is True and resume.get('running') is False
             and resume.get('real_windows_sleep_verified') is True and resume.get('clock_recovery_observed') is True
@@ -88,7 +115,7 @@ def evaluate(root,paths,*,now=None,accounts=None):
         and history.get('history_stable_across_reads') is True and history.get('inactive_cursor_exhausted_twice') is True
         and history.get('exposed_active_order_coverage_verified') is True and history.get('active_orders')==0)
     blockers=[name for name,passed in checks.items() if not passed]
-    return dict(manual_entry_evidence_ready=not blockers,automatic_live_enabled=False,
+    return dict(manual_entry_evidence_ready=not blockers,automatic_live_enabled=False,minimum_soak_seconds=SOAK_MIN_SECONDS,
                 checks=checks,blockers=blockers,candidate_sha256=digest,
                 fees_verified=history.get('sampled_fee_fields_complete') is True,
                 settlement_verified=False,scope='one reviewed manual SNDK entry only; financial/settlement evidence may remain pending')

@@ -63,4 +63,4 @@ SQLite 记录请求、操作、两腿、成交、账户快照、风险状态、�
 
 显示 service heartbeat、owner、mode、recovery reason、unresolved 数与最老 age、两腿已确认仓位/净敞口/在途风险、数据年龄、最后对账、请求去重数、错单/限频/DB 错误、版本与日计数。健康接口分 liveness 与 trading readiness，不通过 status GET 下单。
 
-24 小时 fake venue soak：浏览器关闭、网络故障、并发请求与重启下，零重复逻辑订单、零未知当失败、零恢复前开仓；失败转换与监控有对应证据。所有 ACCEPTANCE_CRITERIA.md 严重项通过后才讨论 live 试运行。真实 venue 契约验证与交易授权分离。
+1 小时 fake venue soak（当前最短准入时长）：浏览器关闭、网络故障、并发请求与重启下，零重复逻辑订单、零未知当失败、零恢复前开仓；失败转换与监控有对应证据。所有 ACCEPTANCE_CRITERIA.md 严重项通过后才讨论 live 试运行。真实 venue 契约验证与交易授权分离。

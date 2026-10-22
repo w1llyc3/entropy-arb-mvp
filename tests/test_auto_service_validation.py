@@ -29,7 +29,7 @@ def test_real_child_holds_inventory_and_reduces_with_retained_ledgers(tmp_path):
     heartbeats=[]
     result=scenario(tmp_path/'hold','BUY_ENTROPY','none',hold_seconds=1,heartbeat=heartbeats.append)
     assert result['passed'] and result['positions_flat'] and result['network_attempts']==0
-    assert result['worker_lifetime_sec']>=1 and heartbeats
+    assert result['worker_lifetime_sec']>=1 and result['continuous_hold_sec']>=1 and heartbeats
     assert len(result['retained_ledgers'])>=4
 
 

@@ -188,7 +188,7 @@ async function loadLive() {
     liveData=await api('/api/live');
     if(realMode() && previousMode!=='REAL_AUTO')modeChanged();
     const current=liveData.active || liveData.sessions[0];
-    const names={LIVE_ENV_NOT_CONFIGURED:'后台尚未配置实盘服务',PINNED_RUNTIME_MISSING:'缺少固定版本执行环境',DEPLOYMENT_OPT_IN_REQUIRED:'实盘部署开关未授权',REVIEWED_COMMIT_MISMATCH:'代码版本待审核',EXECUTION_CHECKOUT_NOT_CLEAN:'执行目录有未提交文件',SOURCE_SOAK_RESUME_OR_ACCOUNT_EVIDENCE_REQUIRED:'当前代码的长稳 / Windows 恢复 / 账户核验未通过',PUBLIC_CONFIGURATION_UNAVAILABLE:'公开账户配置不可用'};
+    const names={LIVE_ENV_NOT_CONFIGURED:'后台尚未配置实盘服务',PINNED_RUNTIME_MISSING:'缺少固定版本执行环境',DEPLOYMENT_OPT_IN_REQUIRED:'实盘部署开关未授权',REVIEWED_COMMIT_MISMATCH:'代码版本待审核',EXECUTION_CHECKOUT_NOT_CLEAN:'执行目录有未提交文件',SOURCE_SOAK_RESUME_OR_ACCOUNT_EVIDENCE_REQUIRED:'当前代码的 1 小时长稳 / Windows 恢复 / 账户核验未通过',PUBLIC_CONFIGURATION_UNAVAILABLE:'公开账户配置不可用'};
     el('live-readiness').textContent=liveData.readiness.ready ? '开仓门槛已通过，尚需点击启动本轮；发送前仍重新核验。' : '开仓已阻断：'+liveData.readiness.blockers.map(k=>names[k]||k).join('；');
     el('mode-badge').textContent=liveData.active ? '真实 Session · '+liveData.active.state : realMode()?'实盘单轮 · 尚未启动':'观察 / 模拟 · 实盘未运行';
     if(realMode() && liveData.active)fillRules(policyRules(liveData.active.policy));

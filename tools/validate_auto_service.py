@@ -19,7 +19,7 @@ from contextlib import closing
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
 from entropy_arb.auto_single_cycle import policy_from_rules
-from entropy_arb.release_gate import candidate_digest
+from entropy_arb.release_gate import candidate_digest,SOAK_MIN_SECONDS
 from tools.auto_worker_fixture import Exchange,worker
 
 
@@ -58,7 +58,7 @@ def scenario(directory,direction,fault,*,hold_seconds=0,heartbeat=None,observe_s
         gate=lambda:dict(ready=True,blockers=[],synthetic_validation_only=True))
     rules=dict(symbol='SNDK',strategy='SPREAD',run_mode='REAL_AUTO',direction=direction,
         entry_bps=4,exit_bps=2,order_usd=11,max_inventory_usd=11,max_unhedged_usd=11,
-        duration_minutes=1440 if hold_seconds or observe_seconds else 60,fee_entropy_bps=.9,fee_lighter_bps=0,slippage_bps=1,funding_buffer_bps=1,max_loss_usd=.25)
+        duration_minutes=min(1440,max(60,int(hold_seconds/60)+1)) if hold_seconds else 1440 if observe_seconds else 60,fee_entropy_bps=.9,fee_lighter_bps=0,slippage_bps=1,funding_buffer_bps=1,max_loss_usd=.25)
     sid=None
     try:
         with TestClient(create_app(state_dir=directory/'ui',data_root=directory/'no-market-data',live_factory=factory)) as client:
@@ -111,6 +111,7 @@ def scenario(directory,direction,fault,*,hold_seconds=0,heartbeat=None,observe_s
                     assert obs['positions_match'] and time.time()-obs['observed_at']<15
                     if heartbeat:heartbeat(dict(status='WAITING_FOR_REAL_WINDOWS_EVENT' if observe_seconds else 'CONTINUOUS_WORKER_HOLD',held_sec=held,session=sid))
                     time.sleep(min(5,max(.05,duration-held)))
+                held=time.monotonic()-began
                 if observe_seconds and not windows:return dict(passed=False,status='INCONCLUSIVE_NO_REAL_POWER_EVENT',real_windows_sleep_verified=False)
             if fault=='crash':
                 wait_until(lambda:children[0].poll() is not None)
@@ -160,7 +161,7 @@ def scenario(directory,direction,fault,*,hold_seconds=0,heartbeat=None,observe_s
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--output',type=Path)
-    p.add_argument('--seconds',type=float,default=60)
+    p.add_argument('--seconds',type=float,default=SOAK_MIN_SECONDS)
     p.add_argument('--cycle-sec',type=float,default=10)
     p.add_argument('--observe-windows',action='store_true')
     p.add_argument('--child',type=Path,help=argparse.SUPPRESS)
@@ -181,27 +182,29 @@ def main():
     fixture_hash=hashlib.sha256((ROOT/'tools/auto_worker_fixture.py').read_bytes()+(ROOT/'tools/validate_auto_service.py').read_bytes()).hexdigest()
     metadata=dict(mode='ISOLATED_AUTO_WORKER_SYNTHETIC_EXCHANGE',pid=os.getpid(),candidate_sha256=digest,
         fixture_sha256=fixture_hash,commit=subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip(),
-        requested_sec=args.seconds,started_utc=time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime(wall)),state_dir=str(state),
+        requested_sec=args.seconds,minimum_soak_seconds=SOAK_MIN_SECONDS,started_utc=time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime(wall)),state_dir=str(state),
         real_orders_sent=0,accounts_loaded=False,collector_touched=False,external_network_allowed=False,
         synthetic_accounts_loaded=True,real_accounts_loaded=False,
         real_windows_sleep_verified=False,automatic_live_enabled=False,gate_scope='synthetic gates only; not production readiness')
     results=[]
     def write(**fields):
         output.parent.mkdir(parents=True,exist_ok=True)
-        temp=output.with_suffix('.tmp');temp.write_text(json.dumps(dict(metadata,scenarios=results,elapsed_sec=time.monotonic()-started,**fields),indent=2),encoding='utf-8');temp.replace(output)
+        payload=dict(metadata,qualifies_as_minimum_soak=False,qualifies_as_1h_soak=False,scenarios=results,elapsed_sec=time.monotonic()-started)
+        payload.update(fields)
+        temp=output.with_suffix('.tmp');temp.write_text(json.dumps(payload,indent=2),encoding='utf-8');temp.replace(output)
     write(running=True,passed=False,qualifies_as_24h_soak=False)
     error=None
     matrix=[(d,f) for f in ('none','lost_ack','partial','crash','crash_before_submit','unknown','stale','stop','clock') for d in ('SELL_ENTROPY','BUY_ENTROPY')]
     continuous=None
     try:
         index=0
-        while not args.observe_windows and (index<len(matrix) or (args.seconds<86400 and time.monotonic()-started<args.seconds)):
+        while not args.observe_windows and (index<len(matrix) or (args.seconds<SOAK_MIN_SECONDS and time.monotonic()-started<args.seconds)):
             if candidate_digest(ROOT)!=digest:raise AssertionError('source changed during validation')
             d,f=matrix[index%len(matrix)]
             results.append(scenario(state/f'case-{index:05d}',d,f));index+=1
             write(running=True,passed=False,qualifies_as_24h_soak=False)
             if index>=len(matrix):time.sleep(max(0,min(args.cycle_sec,args.seconds-(time.monotonic()-started))))
-        if args.observe_windows or args.seconds>=86400:
+        if args.observe_windows or args.seconds>=SOAK_MIN_SECONDS:
             def heartbeat(item):
                 if candidate_digest(ROOT)!=digest:raise AssertionError('source changed during observation')
                 if hashlib.sha256((ROOT/'tools/auto_worker_fixture.py').read_bytes()+(ROOT/'tools/validate_auto_service.py').read_bytes()).hexdigest()!=fixture_hash:raise AssertionError('validation harness changed')
@@ -217,6 +220,8 @@ def main():
     except Exception as exc:error=dict(category=type(exc).__name__,message=str(exc),failed_case=len(results))
     elapsed=time.monotonic()-started
     write(running=False,passed=error is None,failure=error,
+        qualifies_as_minimum_soak=error is None and not args.observe_windows and args.seconds>=SOAK_MIN_SECONDS and elapsed>=SOAK_MIN_SECONDS and bool(continuous and continuous['worker_lifetime_sec']>=SOAK_MIN_SECONDS and continuous['continuous_hold_sec']>=SOAK_MIN_SECONDS),
+        qualifies_as_1h_soak=error is None and not args.observe_windows and args.seconds>=3600 and elapsed>=3600 and bool(continuous and continuous['worker_lifetime_sec']>=3600 and continuous['continuous_hold_sec']>=3600),
         qualifies_as_24h_soak=error is None and not args.observe_windows and args.seconds>=86400 and elapsed>=86400 and bool(continuous and continuous['worker_lifetime_sec']>=86400),
         observed_real_windows_resume=bool(continuous and continuous.get('windows') and continuous['windows']['real_windows_sleep_verified']),
         real_windows_sleep_verified=bool(continuous and continuous.get('windows') and continuous['windows']['real_windows_sleep_verified']),

@@ -42,18 +42,18 @@ The full pytest result is `.web/auto-service-full-20261022-a.xml` (586 passed,
 1 skipped); the frontend harness has 10 passed cases. Short runs cannot establish
 24h stability, real Windows recovery or real exchange behavior.
 
-## Continuous 24h worker
+## Continuous 1-hour worker (current admission minimum)
 
 ```powershell
-.venv-audit/Scripts/python.exe tools/validate_auto_service.py --seconds 86400 --cycle-sec 0 --output .web/prelive-validation/auto-24h-FRESH.json
+.venv-audit/Scripts/python.exe tools/validate_auto_service.py --seconds 3600 --cycle-sec 0 --output .web/prelive-validation/auto-1h-FRESH.json
 ```
 
 After the mandatory fault matrix, one additional worker holds and manages a
-matched synthetic inventory through a 24h bounded session. Heartbeats verify
+matched synthetic inventory for a full hour in one bounded session. Heartbeats verify
 fresh exchange observations, exact owned positions, no new opening submissions
 and the same candidate/harness fingerprints. It then reduces inventory and
 checks the retained ledgers. Qualification requires a full actual worker lifetime
-of at least 86400 seconds plus matching source, successful cases and ledger
+and continuous hold of at least 3600 seconds plus matching source, successful cases and ledger
 hashes. The output stays running=true/passed=false until completion.
 
 Do not edit candidate sources or the harness during this run; changes cause a
@@ -80,7 +80,7 @@ is INCONCLUSIVE, never real Windows proof. With no event, timeout remains failed
 inconclusive. Events unavailable due to permissions also cannot pass.
 
 Do not arrange actual sleep while requiring uninterrupted collection on this
-same host. Prefer finishing the continuous 24h hold before the sleep test.
+same host. Prefer finishing the continuous one-hour hold before the sleep test.
 
 ## Limits and release boundary
 
@@ -91,3 +91,13 @@ read-only checks and a reviewed bounded real test remain separate. Reports keep
 automatic_live_enabled=false. The old manual-entry release gate is not replaced
 or relaxed; this tool does not enable a production switch or certify the old
 PAPER-only artifacts as new-service evidence.
+
+
+Policy change: the minimum is now SOAK_MIN_SECONDS=3600, not 24 hours.
+Reports distinguish qualifies_as_minimum_soak / qualifies_as_1h_soak from the
+legacy qualifies_as_24h_soak flag. An hour never counts as 24 hours. Source,
+completion, fault coverage, actual continuous hold and retained ledger hashes
+are still required. The entry gate recognizes the new independent-process report
+format as well as existing PAPER evidence. Other gates are unchanged. Prior
+24h-run evidence is retained as incomplete/cancelled after the requested duration
+change; it is not relabeled as a completed one-hour run for the new candidate.

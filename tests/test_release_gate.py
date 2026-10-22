@@ -2,6 +2,7 @@ from datetime import datetime,timezone
 import hashlib
 import json
 import time
+from pathlib import Path
 import pytest
 
 from entropy_arb.release_gate import evaluate,require_manual_entry_evidence
@@ -14,9 +15,9 @@ def artifacts(tmp_path,monkeypatch):
     state=directory/'soak.state';state.mkdir();db=state/'sessions.sqlite';db.write_bytes(b'retained synthetic test ledger')
     now=time.time()
     iso=lambda t:datetime.fromtimestamp(t,timezone.utc).isoformat()
-    soak=dict(candidate_sha256='current-source',running=False,passed=True,qualifies_as_24h_soak=True,
-              elapsed_sec=90000,requested_sec=86400,cycles=100,restarts=1,lost_ack_checks=1,
-              real_orders_sent=0,accounts_loaded=False,started_utc=iso(now-90010),completed_utc=iso(now-10),
+    soak=dict(candidate_sha256='current-source',running=False,passed=True,qualifies_as_minimum_soak=True,qualifies_as_1h_soak=True,qualifies_as_24h_soak=False,
+              elapsed_sec=3600,requested_sec=3600,cycles=100,restarts=1,lost_ack_checks=1,
+              real_orders_sent=0,accounts_loaded=False,started_utc=iso(now-3610),completed_utc=iso(now-10),
               state_dir=str(state),ledger_sha256=hashlib.sha256(db.read_bytes()).hexdigest())
     resume=dict(candidate_sha256='current-source',running=False,passed=True,real_windows_sleep_verified=True,
                 clock_recovery_observed=True,books_invalidated=True,fake_orders=0,suspend_requested=False,
@@ -39,6 +40,53 @@ def test_valid_synthetic_evidence_only_qualifies_manual_entry(tmp_path,monkeypat
     result=evaluate(root,paths,now=now)
     assert result['manual_entry_evidence_ready']
     assert not result['automatic_live_enabled'] and not result['fees_verified'] and not result['settlement_verified']
+    assert result['minimum_soak_seconds']==3600
+
+
+@pytest.mark.parametrize('field',['elapsed_sec','requested_sec','wall_clock'])
+def test_3599_seconds_never_passes_one_hour_boundary(tmp_path,monkeypatch,field):
+    root,paths,now=artifacts(tmp_path,monkeypatch)
+    path=paths['soak'];row=json.loads(open(path).read())
+    if field=='wall_clock':row['started_utc']=datetime.fromtimestamp(now-3609,timezone.utc).isoformat()
+    else:row[field]=3599
+    with open(path,'w') as out:json.dump(row,out)
+    assert not evaluate(root,paths,now=now)['manual_entry_evidence_ready']
+
+
+def auto_artifacts(tmp_path,monkeypatch):
+    root,paths,now=artifacts(tmp_path,monkeypatch)
+    tools=root/'tools';tools.mkdir();(tools/'auto_worker_fixture.py').write_bytes(b'fixture');(tools/'validate_auto_service.py').write_bytes(b'driver')
+    soak=json.loads(open(paths['soak']).read());cases=[]
+    for d in ('BUY_ENTROPY','SELL_ENTROPY'):
+        for f in ('none','lost_ack','partial','crash','crash_before_submit','unknown','stale','stop','clock'):
+            cases.append(dict(direction=d,fault=f,passed=True,positions_flat=True,network_attempts=0))
+    cases.append(dict(direction='SELL_ENTROPY',fault='none',passed=True,positions_flat=True,network_attempts=0,continuous_hold_sec=3600,worker_lifetime_sec=3601))
+    for i,case in enumerate(cases):
+        folder=Path(soak['state_dir'])/f'case-{i:05d}';folder.mkdir()
+        hashes={}
+        for name in ('exchange.sqlite','cycle.sqlite','ledger.sqlite','control.sqlite'):
+            path=folder/name;path.write_bytes(b'synthetic retained bytes');hashes[name]=hashlib.sha256(path.read_bytes()).hexdigest()
+        case['retained_ledgers']=hashes
+    soak.update(mode='ISOLATED_AUTO_WORKER_SYNTHETIC_EXCHANGE',scenarios=cases,external_network_allowed=False,fixture_sha256=hashlib.sha256(b'fixturedriver').hexdigest())
+    with open(paths['soak'],'w') as out:json.dump(soak,out)
+    return root,paths,now
+
+
+def test_new_auto_worker_one_hour_evidence_is_recognized(tmp_path,monkeypatch):
+    root,paths,now=auto_artifacts(tmp_path,monkeypatch)
+    assert evaluate(root,paths,now=now)['manual_entry_evidence_ready']
+
+
+@pytest.mark.parametrize('fault',['short-hold','missing-scenario','tampered-ledger','wrong-harness'])
+def test_auto_evidence_still_needs_complete_fault_matrix_and_retained_ledgers(tmp_path,monkeypatch,fault):
+    root,paths,now=auto_artifacts(tmp_path,monkeypatch)
+    row=json.loads(open(paths['soak']).read())
+    if fault=='short-hold':row['scenarios'][-1]['continuous_hold_sec']=3599
+    if fault=='missing-scenario':row['scenarios'].pop(0)
+    if fault=='tampered-ledger':(Path(row['state_dir'])/'case-00000/ledger.sqlite').write_bytes(b'changed')
+    if fault=='wrong-harness':row['fixture_sha256']='wrong'
+    with open(paths['soak'],'w') as out:json.dump(row,out)
+    assert not evaluate(root,paths,now=now)['manual_entry_evidence_ready']
 
 
 @pytest.mark.parametrize('fault',['short-soak','running','old-source','stale-read','no-power-events','wrong-ledger'])

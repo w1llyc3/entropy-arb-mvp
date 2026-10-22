@@ -17,7 +17,7 @@ sys.path.insert(0,str(ROOT))
 from fastapi.testclient import TestClient
 from entropy_arb.book import OrderBook
 from web.workbench import create_app
-from entropy_arb.release_gate import candidate_digest
+from entropy_arb.release_gate import candidate_digest,SOAK_MIN_SECONDS
 
 SOURCES=('web/workbench.py','entropy_arb/workbench.py','entropy_arb/paper_session.py',
          'entropy_arb/session_reconciliation.py','entropy_arb/session_books.py',
@@ -107,13 +107,15 @@ def soak(state,seconds,cycle_sec,progress):
     return dict(running=False,passed=failure is None and cycles>0 and elapsed>=seconds,
                 cycles=cycles,restarts=restarts,lost_ack_checks=lost_ack_checks,failure=failure,
                 failure_phase=phase if failure else None,
-                elapsed_sec=elapsed,qualifies_as_24h_soak=failure is None and seconds>=86400 and elapsed>=86400,
+                elapsed_sec=elapsed,qualifies_as_minimum_soak=failure is None and seconds>=SOAK_MIN_SECONDS and elapsed>=SOAK_MIN_SECONDS,
+                qualifies_as_1h_soak=failure is None and seconds>=3600 and elapsed>=3600,
+                qualifies_as_24h_soak=failure is None and seconds>=86400 and elapsed>=86400,
                 real_orders_sent=0,real_windows_sleep_verified=False,real_exchange_settlement_verified=False)
 
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--seconds',type=float,default=86400)
+    parser.add_argument('--seconds',type=float,default=SOAK_MIN_SECONDS)
     parser.add_argument('--cycle-sec',type=float,default=30)
     parser.add_argument('--output',required=True)
     args=parser.parse_args()

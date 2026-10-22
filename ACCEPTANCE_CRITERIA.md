@@ -28,7 +28,7 @@ Windows / Python 3.12.10；无实盘 SDK、真实账户、私钥和订单。POSI
 
 最终结果：**223 passed、1 skipped、1 warning，20.38 秒**。相对 P2 的 195 passed，新增 28 项 P3/P4 离线测试，包含 CLI 已恢复采集时不重复 start 的回归。代码测试通过后仅补充文档与 PR 信息。
 
-**Requires Runtime Validation**：真实交易所契约/精度/资金费/结算最终性、24h soak、硬件断电、Windows 睡眠唤醒、浏览器人工视觉验收、真实旧账户迁移。以上不得以 fake 或本轮 pytest 替代。
+**Requires Runtime Validation**：真实交易所契约/精度/资金费/结算最终性、1h minimum soak、硬件断电、Windows 睡眠唤醒、浏览器人工视觉验收、真实旧账户迁移。以上不得以 fake 或本轮 pytest 替代。
 
 以下保留原验收规格。
 
@@ -99,7 +99,7 @@ legacy JSON 损坏、risk sent=true、entry 存在均不自动映射 SETTLED。�
 
 ### AC14 监控与持续运行
 
-24h fake soak 包含网络断连、重复/乱序事件、每小时受控重启、浏览器关闭、账户滞后、API 并发。零重复逻辑订单、零 Unknown→Failed 猜测、零恢复前开仓、零外部仓位自动清理。
+1h minimum fake soak 包含网络断连、重复/乱序事件、受控重启、浏览器关闭、账户滞后、API 并发。零重复逻辑订单、零 Unknown→Failed 猜测、零恢复前开仓、零外部仓位自动清理。
 可见 service heartbeat、readiness、unknown age、残余敞口、最后对账、预算、DB failure 与恢复原因；告警可关联 operation/client ID，日志不含密钥/token/签名 payload。监控不可通过交易 GET 驱动业务。
 
 ### AC15 当前模块回归与最终 PR 门槛
