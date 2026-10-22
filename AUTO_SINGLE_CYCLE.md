@@ -8,10 +8,14 @@ Code availability is not deployment approval or evidence of real fills.
 
 ## Current implemented scope
 
-- SNDK only: sell Entropy, buy Lighter. One paired opening for the lifetime of
+- SNDK only: choose BUY_ENTROPY (buy Entropy / sell Lighter) or SELL_ENTROPY
+  (sell Entropy / buy Lighter). Direction is frozen in the session receipt,
+  controller policy hash and order ledger. One paired opening for the lifetime of
   the state directory; up to four separately verified reduce-only attempts.
-- Entry: executable bid/ask spread minus a **6.8 bp assumed cost buffer** >=4 bp.
-  Exit: Entropy ask / Lighter bid residual spread <=2 bp. The buffer is an
+- Entry: selling venue bid / buying venue ask minus one, in bps, minus a
+  **6.8 bp assumed cost buffer** >=4 bp. Exit residual reverses the executable
+  sides: original selling venue ask / original buying venue bid minus one,
+  in bps, <=2 bp. Both formulas follow the selected direction. The buffer is an
   assumption, not a promise of net returns; funding is not included in P&L.
 - Opening order and per-venue inventory cap $11, maximum unhedged budget $11.
   The common quantity grid must also satisfy actual minimum quantity/notional.
@@ -63,7 +67,9 @@ not read env, construct signers, authorize a session or send orders:
 .venv-live/Scripts/python.exe -m entropy_arb.auto_live status
 ```
 
-`run` requires `--accept-real-orders` with the existing documented LIVE_ACK
+`run` accepts `--direction BUY_ENTROPY` or `--direction SELL_ENTROPY` (legacy CLI
+default SELL_ENTROPY); restart must use the frozen direction. `run` requires
+`--accept-real-orders` with the existing documented LIVE_ACK
 constant, an explicitly configured `--env-file` and a dedicated `--state-dir`.
 This is a startup session authorization, not a request for each order. It does
 not modify env, bypass evidence gates or turn on the web UI's live mode. The
@@ -96,12 +102,16 @@ production readiness.
 The workbench now exposes `GET /api/live`, `POST /api/live/start`,
 `POST /api/live/{id}/stop`, `POST /api/live/{id}/resume`, and
 `GET /api/live/{id}/report`. The existing loopback / same-origin middleware also
-protects these commands. Start accepts only an idempotency key: clients cannot
-override symbol, direction, limits, env path, executable or worker arguments.
+protects these commands. Start accepts an idempotency key and an allowed direction:
+clients cannot override symbol, limits, env path, executable or worker arguments.
+Reusing a key with a different direction is rejected. Legacy stored sessions keep
+SELL_ENTROPY when their pre-migration receipt has no policy column value.
 
 Choose SNDK and REAL_AUTO, then click the explicit real-session startup button.
-The current single-cycle policy is displayed separately; editable PAPER parameters
-do not affect it. Active PAPER/observation sessions and real sessions cannot be
+The direction dropdown remains selectable until real startup; the chosen direction
+is sent to the worker and displayed in its report. Other single-cycle limits are
+displayed separately; editable PAPER parameters do not affect them. Active
+PAPER/observation sessions and real sessions cannot be
 created concurrently. API status, page load and dashboard restart never authorize
 or launch a real session. Failed/uncertain launch receipts are retained and block
 allocating a new budget. A repeat key returns the same session.

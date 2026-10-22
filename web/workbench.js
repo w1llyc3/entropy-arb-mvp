@@ -5,7 +5,7 @@ const labels = {RULES_SAVED:"规则已保存",OBSERVATION_START:"开始观察",O
 let active = null, busy = false, market = null, report = null, assets = [], marketRequest = 0, reportRequest = 0;
 // A failed response keeps its key so retrying an uncertain create is idempotent.
 let pending = null;
-let liveData=null,liveBusy=false,liveKey=null;
+let liveData=null,liveBusy=false,liveKey=null,liveKeyDirection=null;
 const realMode=()=>el('run_mode').value==='REAL_AUTO';
 const zone = () => el("zone").value;
 const selectedSymbol = () => el("symbol").value;
@@ -24,6 +24,10 @@ function controls() {
   document.querySelectorAll("[data-action]").forEach(b => b.disabled = busy || realMode() || !!liveData?.active || (active && sessionSymbol(active) !== selectedSymbol()) || (b.dataset.action === "reconcile-paper" && active?.mode !== "PAPER_SIMULATION") || !allowed[b.dataset.action].includes(state));
   el("create").disabled = busy || realMode() || !!liveData?.active || !!active || !assets.length;
   for(const name of ['strategy','direction','entry_bps','exit_bps','order_usd','max_inventory_usd','max_unhedged_usd','duration_minutes','fee_entropy_bps','fee_lighter_bps','slippage_bps','funding_buffer_bps','max_loss_usd']) el(name).disabled=realMode();
+  el('direction').disabled=!!liveData?.active;
+  if(realMode() && liveData?.active)el('direction').value=liveData.active.policy.direction;
+  const direction=realMode() && liveData?.active ? liveData.active.policy.direction : el('direction').value;
+  el('live-direction').textContent=`${liveData?.active?'本轮已冻结':'待启动方向'}：${direction==='BUY_ENTROPY'?'买 Entropy / 卖 Lighter':'卖 Entropy / 买 Lighter'}。实盘其余额度和阈值采用上方固定规则。`;
   el('live-start').disabled=liveBusy || !realMode() || selectedSymbol()!=='SNDK' || !!active || !!liveData?.active || !liveData?.readiness?.ready;
   el('live-stop').disabled=liveBusy || !liveData?.active;
   el('live-resume').disabled=liveBusy || !liveData?.active || liveData.active.worker_running || !liveData.active.cycle;
@@ -175,7 +179,8 @@ async function loadLive() {
     const names={LIVE_ENV_NOT_CONFIGURED:'后台尚未配置实盘服务',PINNED_RUNTIME_MISSING:'缺少固定版本执行环境',DEPLOYMENT_OPT_IN_REQUIRED:'实盘部署开关未授权',REVIEWED_COMMIT_MISMATCH:'代码版本待审核',EXECUTION_CHECKOUT_NOT_CLEAN:'执行目录有未提交文件',SOURCE_SOAK_RESUME_OR_ACCOUNT_EVIDENCE_REQUIRED:'当前代码的长稳 / Windows 恢复 / 账户核验未通过',PUBLIC_CONFIGURATION_UNAVAILABLE:'公开账户配置不可用'};
     el('live-readiness').textContent=liveData.readiness.ready ? '开仓门槛已通过，尚需点击启动本轮；发送前仍重新核验。' : '开仓已阻断：'+liveData.readiness.blockers.map(k=>names[k]||k).join('；');
     el('mode-badge').textContent=liveData.active ? '真实 Session · '+liveData.active.state : '观察 / 模拟 · 实盘未运行';
-    el('live-status').textContent=current ? `SNDK · ${current.state} · ${current.id.slice(0,10)} · 后台${current.worker_running?'运行中':'未运行 / 状态需核验'}${current.stop_requested?' · 已请求停止开仓与收尾':''}` : '实盘未启动；下方可编辑参数仅用于观察 / 模拟，实盘采用上方固定规则。';
+    if(realMode() && liveData.active)el('direction').value=liveData.active.policy.direction;
+    el('live-status').textContent=current ? `SNDK · ${current.policy.direction==='BUY_ENTROPY'?'买 Entropy / 卖 Lighter':'卖 Entropy / 买 Lighter'} · ${current.state} · ${current.id.slice(0,10)} · 后台${current.worker_running?'运行中':'未运行 / 状态需核验'}${current.stop_requested?' · 已请求停止开仓与收尾':''}` : '实盘未启动；方向可选，启动后冻结；其余下方参数用于观察 / 模拟。';
     const observation=current?.cycle?.observation;
     const fresh=observation && Date.now()/1000-observation.observed_at<=15 && Date.now()/1000>=observation.observed_at;
     el('live-inventory').textContent=observation ? `交易所核验快照 · Entropy ${observation.positions?.entropy??'未知'} / Lighter ${observation.positions?.lighter??'未知'} · ${observation.positions_match && !observation.evidence_errors?.length?'数量与本服务账本一致':'归属未确认，禁止新开仓'} · ${fmt(observation.observed_at)}${fresh?'':' · 已过期，不代表当前仓位'}` : '真实库存：尚无交易所核验；不表示空仓';
@@ -193,12 +198,12 @@ async function loadLive() {
 }
 async function liveCommand(action) {
   if(liveBusy)return;
-  if(action==='start' && (!realMode() || selectedSymbol()!=='SNDK' || active || !liveData?.readiness.ready))return;
+  if(action==='start' && (!realMode() || selectedSymbol()!=='SNDK' || active || liveData?.active || !liveData?.readiness.ready))return;
   const current=liveData?.active;if(action!=='start' && !current)return;
   liveBusy=true;controls();el('error').textContent='';
-  if(action==='start' && !liveKey)liveKey=crypto.randomUUID();
+  if(action==='start' && (!liveKey || liveKeyDirection!==el('direction').value)){liveKey=crypto.randomUUID();liveKeyDirection=el('direction').value;}
   try {
-    await api(action==='start'?'/api/live/start':`/api/live/${current.id}/${action}`,action==='start'?{key:liveKey}:{});
+    await api(action==='start'?'/api/live/start':`/api/live/${current.id}/${action}`,action==='start'?{key:liveKey,direction:liveKeyDirection}:{});
     if(action==='start')liveKey=null;
   } catch(error){el('error').textContent=error.message;}
   finally {await loadLive();liveBusy=false;controls();}
@@ -212,6 +217,7 @@ el('live-stop').addEventListener('click',()=>liveCommand('stop'));
 el('live-resume').addEventListener('click',()=>liveCommand('resume'));
 el('live-download').addEventListener('click',()=>{const s=liveData?.active||liveData?.sessions[0];if(s)downloadLive(s.id);});
 el('run_mode').addEventListener('change',controls);
+el('direction').addEventListener('change',controls);
 el("symbol").addEventListener("change",() => {
   market=null;report=null;marketRequest++;reportRequest++;draw();updateAsset();controls();
   el("report").textContent="";el("download").disabled=true;

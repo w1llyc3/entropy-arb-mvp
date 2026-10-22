@@ -170,11 +170,12 @@ def create_app(*, state_dir=None, data_root=None, public_accounts=None, paper_fe
 
     @app.post('/api/live/start')
     def live_start(body: dict = Body(...)):
-        if set(body)!={'key'}:raise HTTPException(400,'only a startup idempotency key is accepted; real SNDK policy is fixed')
+        if 'key' not in body or set(body)-{'key','direction'}:raise HTTPException(400,'only startup key and direction are accepted; other real limits are fixed')
+        if body.get('direction','SELL_ENTROPY') not in ('BUY_ENTROPY','SELL_ENTROPY'):raise HTTPException(400,'invalid real direction')
         try:
             with app.state.store.lock:
                 if app.state.store.snapshot()['active']:raise SessionConflict('end the observation/PAPER session before starting real execution')
-                return app.state.live.start(body['key'])
+                return app.state.live.start(body['key'],body.get('direction','SELL_ENTROPY'))
         except SessionConflict as exc:raise HTTPException(409,str(exc)) from None
         except ValueError:raise HTTPException(400,'invalid command') from None
         except Exception:raise HTTPException(409,'real worker launch blocked; inspect retained session status') from None

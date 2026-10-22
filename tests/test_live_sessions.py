@@ -121,3 +121,27 @@ def test_active_paper_session_blocks_real_start(tmp_path):
         assert client.post('/api/sessions',json={'key':'paper-create','rules':{}}).status_code==200
         assert client.post('/api/live/start',json={'key':'real'}).status_code==409
         assert not holders[0]
+
+
+def test_direction_is_frozen_in_receipt_worker_and_idempotence(tmp_path):
+    service,launched=manager(tmp_path)
+    try:
+        report=service.start('buy-once','BUY_ENTROPY')
+        assert report['policy']['direction']=='BUY_ENTROPY'
+        args=launched[0][0];assert args[args.index('--direction')+1]=='BUY_ENTROPY'
+        assert service.start('buy-once','BUY_ENTROPY')['id']==report['id']
+        with pytest.raises(SessionConflict,match='different direction'):service.start('buy-once','SELL_ENTROPY')
+        assert len(launched)==1
+    finally:service.close()
+
+
+def test_direction_api_rejects_invalid_or_extra_parameters(tmp_path):
+    launches=[]
+    def factory(path,env):
+        service,launched=manager(path);launches.append(launched);return service
+    with TestClient(create_app(state_dir=tmp_path/'ui',data_root=tmp_path,live_factory=factory)) as client:
+        assert client.post('/api/live/start',json=dict(key='test',direction='OTHER')).status_code==400
+        assert client.post('/api/live/start',json=dict(key='test',direction='BUY_ENTROPY',order_usd=100)).status_code==400
+        response=client.post('/api/live/start',json=dict(key='test',direction='BUY_ENTROPY'))
+        assert response.status_code==200 and response.json()['policy']['direction']=='BUY_ENTROPY'
+        assert len(launches[0])==1

@@ -243,10 +243,14 @@ async def run(args):
                 if operation['state']!='INTENT_COMMITTED':
                     return dict(sent=False,replayed=True,operation=operation)
                 if getattr(args,'_auto_scope',None) is not None:
-                    from .auto_single_cycle import POLICY_HASH
+                    from .auto_single_cycle import policy_for,policy_hash
                     from .auto_live import validate_scope
-                    if args._auto_scope!=POLICY_HASH:raise RecoveryRequired('automatic policy mismatch')
-                    validate_scope(operation)
+                    direction=getattr(args,'_auto_direction','SELL_ENTROPY')
+                    if args._auto_scope!=policy_hash(policy_for(direction)):raise RecoveryRequired('automatic policy mismatch')
+                    validate_scope(operation,direction)
+                    frozen=ledger.get_setting('auto-policy')
+                    if frozen is not None and frozen!=policy_for(direction):raise RecoveryRequired('automatic frozen direction mismatch')
+                    ledger.set_setting('auto-policy',policy_for(direction))
                 if operation['intent']=='open':
                     extra={}
                     if getattr(args,'_auto_scope',None) is not None:
@@ -402,7 +406,7 @@ async def run(args):
                 check_specs(specs,snapshots,books,rules)
                 if getattr(args,'_auto_scope',None) is not None:
                     from .auto_live import validate_entry_market
-                    validate_entry_market(op,books)
+                    validate_entry_market(op,books,getattr(args,'_auto_direction','SELL_ENTROPY'))
                 await asyncio.wait_for(executor.execute(args.operation),12)
                 errors=await refresh_orders(ledger,adapters)
                 return dict(operation=ledger.operation(args.operation),evidence_errors=errors,settlement_verified=False)

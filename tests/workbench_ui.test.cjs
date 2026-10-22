@@ -24,7 +24,7 @@ function inventory(symbol) {
 async function setup() {
   const elements=new Map();
   const el=id=>{if(!elements.has(id))elements.set(id,new Element(id));return elements.get(id);};
-  el('zone').value='Asia/Shanghai';el('symbol').value='SNDK';el('run_mode').value='OBSERVATION';
+  el('zone').value='Asia/Shanghai';el('symbol').value='SNDK';el('run_mode').value='OBSERVATION';el('direction').value='BUY_ENTROPY';
   const buttons=['start','pause','resume','end','reconcile-paper'].map(action=>{const b=new Element();b.dataset.action=action;return b;});
   const fixture={active:null,sessions:[],events:[]};
   const live={active:null,sessions:[],readiness:{ready:false,blockers:['LIVE_ENV_NOT_CONFIGURED']}};
@@ -128,12 +128,12 @@ test('real startup posts one session authorization without paper order parameter
   overrides.set('/api/live/start',async()=>({id:'real-one'}));
   await vm.runInContext('liveCommand("start")',context);
   const writes=requests.filter(r=>r.body!==null);
-  assert.deepEqual(writes,[{url:'/api/live/start',body:{key:'offline-command-key'}}]);
+  assert.deepEqual(writes,[{url:'/api/live/start',body:{key:'offline-command-key',direction:'BUY_ENTROPY'}}]);
 });
 
 test('real inventory and fees stay distinct, stale snapshot is labeled',async()=>{
   const {el,live,context}=await setup();
-  live.active={id:'real-one',state:'MANAGING',created:1,worker_running:true,orders:[],fills:[],events:[],
+  live.active={id:'real-one',state:'MANAGING',policy:{direction:'SELL_ENTROPY'},created:1,worker_running:true,orders:[],fills:[],events:[],
     cycle:{observation:{positions:{entropy:'-.01',lighter:'.01'},positions_match:true,evidence_errors:[],observed_at:1,pnl_before_funding:'0.002'}}};
   live.sessions=[live.active];await vm.runInContext('refresh()',context);
   assert.match(el('live-inventory').textContent,/-.01/);

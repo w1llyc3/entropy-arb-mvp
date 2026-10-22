@@ -16,7 +16,7 @@ from types import SimpleNamespace
 
 import aiohttp
 
-from .auto_single_cycle import POLICY, POLICY_HASH, CycleJournal, SingleCycle
+from .auto_single_cycle import POLICY, POLICY_HASH, CycleJournal, SingleCycle,policy_for,policy_hash
 from .continuity import ClockContinuity
 from .live_check import run as command
 from .live_execution import LIVE_ACK
@@ -30,15 +30,17 @@ from .storage import RecoveryRequired
 ROOT=Path(__file__).resolve().parents[1]
 
 
-def validate_scope(operation):
+def validate_scope(operation,direction='SELL_ENTROPY'):
     """Run again inside send, before transaction signer construction."""
+    policy_for(direction)
     if operation['intent']=='open':
         if len(operation['legs'])!=2 or {l['venue'] for l in operation['legs']}!={'entropy','lighter'}:
             raise RecoveryRequired('automatic SNDK pair required')
         quantities=[]
         for leg in operation['legs']:
             q,p=D(leg['qty']),D(leg['limit_px'])
-            if leg['market']!='SNDK' or bool(leg['is_buy'])!=(leg['venue']=='lighter') or leg['reduce_only']:
+            expected_buy=(leg['venue']=='entropy')==(direction=='BUY_ENTROPY')
+            if leg['market']!='SNDK' or bool(leg['is_buy'])!=expected_buy or leg['reduce_only']:
                 raise RecoveryRequired('automatic direction/symbol mismatch')
             if not q.is_finite() or not p.is_finite() or q<=0 or p<=0 or q*p>D(11):
                 raise RecoveryRequired('automatic $11 entry cap')
@@ -50,10 +52,12 @@ def validate_scope(operation):
     else:raise RecoveryRequired('unexpected automatic intent')
 
 
-def validate_entry_market(operation,books):
+def validate_entry_market(operation,books,direction='SELL_ENTROPY'):
     if operation['intent']!='open':return
-    eb=max(p for p,q in books['entropy'][0]);la=min(p for p,q in books['lighter'][1])
-    if (eb/la-1)*10000<D('10.8'):raise RecoveryRequired('entry signal disappeared before send')
+    policy_for(direction)
+    sell,buy=('lighter','entropy') if direction=='BUY_ENTROPY' else ('entropy','lighter')
+    bid=max(p for p,q in books[sell][0]);ask=min(p for p,q in books[buy][1])
+    if (bid/ask-1)*10000<D('10.8'):raise RecoveryRequired('entry signal disappeared before send')
     for leg in operation['legs']:
         bid,ask=books[leg['venue']]
         best=min(p for p,q in ask) if leg['is_buy'] else max(p for p,q in bid)
@@ -62,11 +66,12 @@ def validate_entry_market(operation,books):
             raise RecoveryRequired('entry price exceeds 1bp adverse limit')
 
 
-def limits(view,reducing=False):
+def limits(view,reducing=False,direction='SELL_ENTROPY'):
+    policy_for(direction)
     prices={}
     for venue in ('entropy','lighter'):
-        # Opening: sell entropy / buy lighter. Exits reverse those sides.
-        buy=(venue=='lighter') != reducing
+        # Owned position determines reduction side; never infer an external hedge.
+        buy=(D(str(view['positions'][venue]))<0) if reducing else ((venue=='entropy')==(direction=='BUY_ENTROPY'))
         top=D(str(view[venue+('_ask' if buy else '_bid')]))
         px=top*(D('1.0001') if buy else D('.9999'))
         decimals=int(view['market_rules'][venue]['price_decimals'])
@@ -76,19 +81,20 @@ def limits(view,reducing=False):
 
 
 class RealBackend:
-    def __init__(self,env_file,state,feed,lease):
+    def __init__(self,env_file,state,feed,lease,direction='SELL_ENTROPY'):
         self.env_file,self.state,self.feed,self.lease=env_file,state,feed,lease
         self.readonly_path=None
+        self.direction=direction;self.policy=policy_for(direction)
 
     async def call(self,name,**kwargs):
         args=SimpleNamespace(command=name,env_file=str(self.env_file),state_dir=str(self.state),
-            authenticated_read=True,ack=LIVE_ACK,_account_lease=self.lease,_auto_scope=POLICY_HASH,
+            authenticated_read=True,ack=LIVE_ACK,_account_lease=self.lease,_auto_scope=policy_hash(self.policy),_auto_direction=self.direction,
             _auto_readonly_path=self.readonly_path,**kwargs)
         return await command(args)
 
     async def inspect(self):
         view=await self.call('auto-inspect')
-        for op in view['operations']:validate_scope(op)
+        for op in view['operations']:validate_scope(op,self.direction)
         if sum(op['intent']=='open' for op in view['operations'])>1 or len(view['operations'])>5:
             raise RecoveryRequired('unexpected automatic ledger budget')
         view['quotes_valid']=PaperSession.valid_books(self.feed.books,time.time())
@@ -110,17 +116,17 @@ class RealBackend:
         path.write_text(json.dumps(result,indent=2),encoding='utf-8')
         self.readonly_path=path
         require_manual_entry_evidence(ROOT,accounts=self.lease.accounts,readonly_path=path)
-        prices=limits(view)
+        prices=limits(view,direction=self.direction)
         decimals=min(int(r['size_decimals']) for r in view['market_rules'].values())
         q=(D(11)/max(prices.values())).quantize(D(1).scaleb(-decimals),rounding=ROUND_DOWN)
         if q<=0:raise RecoveryRequired('$11 cannot meet common quantity grid')
-        op=(await self.call('prepare',key='auto-single-entry-v1',qty=str(q),buy='lighter',
+        op=(await self.call('prepare',key='auto-single-entry-v1',qty=str(q),buy='entropy' if self.direction=='BUY_ENTROPY' else 'lighter',
             price_entropy=str(prices['entropy']),price_lighter=str(prices['lighter'])))['operation']
-        validate_scope(op);return op
+        validate_scope(op,self.direction);return op
 
     async def prepare_close(self,view,number):
         if not PaperSession.valid_books(self.feed.books,time.time()):raise RecoveryRequired('exit quote expired')
-        prices=limits(view,reducing=True)
+        prices=limits(view,reducing=True,direction=self.direction)
         return (await self.call('prepare-close',key='auto-owned-reduce-'+str(number),
             price_entropy=str(prices['entropy']),price_lighter=str(prices['lighter'])))['operation']
 
@@ -169,8 +175,9 @@ async def run(args):
         state.mkdir(parents=True,exist_ok=True)
         journal=CycleJournal(state/'cycle.sqlite')
         feed=SessionBooks()
-        backend=RealBackend(args.env_file,state,feed,lease)
-        controller=SingleCycle(journal,backend)
+        direction=getattr(args,'direction','SELL_ENTROPY')
+        backend=RealBackend(args.env_file,state,feed,lease,direction)
+        controller=SingleCycle(journal,backend,direction=direction)
         if args.resume:controller.recover()
         else:controller.authorize(live_enabled=True)
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=7),trust_env=True) as http:
@@ -199,6 +206,7 @@ def main(argv=None):
     p.add_argument('--state-dir',type=Path,default=ROOT/'.web/auto-single-cycle')
     p.add_argument('--accept-real-orders',default='')
     p.add_argument('--resume',action='store_true')
+    p.add_argument('--direction',choices=['BUY_ENTROPY','SELL_ENTROPY'],default='SELL_ENTROPY')
     p.add_argument('command',choices=['status','run'],default='status',nargs='?')
     args=p.parse_args(argv)
     logging.disable(logging.CRITICAL)

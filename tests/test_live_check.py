@@ -109,18 +109,23 @@ def test_auto_scope_cap_blocks_before_transaction_keys(runtime,monkeypatch):
     asyncio.run(workflow())
 
 
-def test_auto_scope_uses_real_dispatcher_contract_with_synthetic_venues(runtime):
+@pytest.mark.parametrize('direction',['SELL_ENTROPY','BUY_ENTROPY'])
+def test_auto_scope_uses_real_dispatcher_contract_with_synthetic_venues(runtime,direction):
     state,args,_=runtime
     state.update(entropy_bid='100.12',entropy_ask='100.13',lighter_bid='99.99',lighter_ask='100')
-    from entropy_arb.auto_single_cycle import POLICY_HASH
+    from entropy_arb.auto_single_cycle import policy_for,policy_hash
+    scope=policy_hash(policy_for(direction))
+    if direction=='BUY_ENTROPY':state.update(entropy_bid='99.99',entropy_ask='100',lighter_bid='100.12',lighter_ask='100.13')
     async def workflow():
-        op=await run(args('prepare',key='auto-entry',qty='.1',buy='lighter',price_entropy='100.11',price_lighter='100.01'))
-        first=await run(args('send',operation=op['operation']['id'],_auto_scope=POLICY_HASH))
+        buy=direction=='BUY_ENTROPY'
+        op=await run(args('prepare',key='auto-entry',qty='.1',buy='entropy' if buy else 'lighter',price_entropy='100.01' if buy else '100.11',price_lighter='100.11' if buy else '100.01'))
+        first=await run(args('send',operation=op['operation']['id'],_auto_scope=scope,_auto_direction=direction))
         assert not first['evidence_errors'] and state['sends']==2
-        await run(args('send',operation=op['operation']['id'],_auto_scope=POLICY_HASH))
+        assert state['e']>0 if buy else state['e']<0
+        await run(args('send',operation=op['operation']['id'],_auto_scope=scope,_auto_direction=direction))
         assert state['sends']==2  # Replay never crosses SDK boundary again.
-        close=await run(args('prepare-close',key='auto-exit',price_entropy='100.14',price_lighter='99.99'))
-        await run(args('send',operation=close['operation']['id'],_auto_scope=POLICY_HASH))
+        close=await run(args('prepare-close',key='auto-exit',price_entropy='99.99' if buy else '100.14',price_lighter='100.14' if buy else '99.99'))
+        await run(args('send',operation=close['operation']['id'],_auto_scope=scope,_auto_direction=direction))
         assert state['sends']==4 and state['e']==state['h']==0
     asyncio.run(workflow())
 

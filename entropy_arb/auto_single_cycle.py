@@ -18,6 +18,15 @@ POLICY = dict(symbol="SNDK",direction="SELL_ENTROPY",entry_net_bps="4",exit_resi
 POLICY_HASH = hashlib.sha256(json.dumps(POLICY,sort_keys=True).encode()).hexdigest()
 
 
+def policy_for(direction='SELL_ENTROPY'):
+    if direction not in ('BUY_ENTROPY','SELL_ENTROPY'):raise RecoveryRequired('invalid real direction')
+    return dict(POLICY,direction=direction)
+
+
+def policy_hash(policy):
+    return hashlib.sha256(json.dumps(policy,sort_keys=True).encode()).hexdigest()
+
+
 class CycleJournal:
     def __init__(self,path,*,now=time.time):
         self.now=now
@@ -44,19 +53,20 @@ class CycleJournal:
 
 
 class SingleCycle:
-    def __init__(self,journal,backend,*,now=time.time):
+    def __init__(self,journal,backend,*,now=time.time,direction='SELL_ENTROPY'):
         self.journal,self.backend,self.now=journal,backend,now
+        self.policy=policy_for(direction);self.policy_hash=policy_hash(self.policy)
         self.lock=asyncio.Lock()
 
     def authorize(self,*,live_enabled=False):
         if live_enabled is not True:raise RecoveryRequired("explicit live session authorization required")
         if self.journal.load() is not None:raise RecoveryRequired("existing session; use recover, never reset budget")
-        self.journal.save(dict(policy=POLICY,policy_hash=POLICY_HASH,state="WAITING",started=self.now(),
+        self.journal.save(dict(policy=self.policy,policy_hash=self.policy_hash,state="WAITING",started=self.now(),
             deadline=self.now()+3600,entry_used=False,entry_disabled=False,exit_count=0,reason=None),"SESSION_AUTHORIZED_ONCE")
 
     def recover(self):
         s=self.journal.load()
-        if not s or s.get("policy_hash")!=POLICY_HASH:raise RecoveryRequired("missing or changed policy")
+        if not s or s.get("policy_hash")!=self.policy_hash or s.get('policy')!=self.policy:raise RecoveryRequired("missing or changed policy")
         if s["state"] in ("DONE","EXPIRED"):return
         s.update(state="RECOVERY_REQUIRED",entry_disabled=True,reason="PROCESS_RESTART_NO_ENTRY_RESEND")
         self.journal.save(s,"PROCESS_RESTART_QUERY_ONLY_THEN_OWNED_REDUCTION")
@@ -70,6 +80,7 @@ class SingleCycle:
         eb,ea,lb,la=(D(str(view[k])) for k in ("entropy_bid","entropy_ask","lighter_bid","lighter_ask"))
         if not all(x.is_finite() and x>0 for x in (eb,ea,lb,la)) or eb>=ea or lb>=la:
             raise RecoveryRequired("invalid paired book")
+        if self.policy['direction']=='BUY_ENTROPY':return (lb/ea-1)*10000,(la/eb-1)*10000
         return (eb/la-1)*10000,(ea/lb-1)*10000
 
     async def tick(self):
@@ -78,7 +89,7 @@ class SingleCycle:
     async def _tick(self):
         s=self.journal.load()
         if not s:raise RecoveryRequired("session not authorized")
-        if s.get('policy_hash')!=POLICY_HASH or s.get('policy')!=POLICY:
+        if s.get('policy_hash')!=self.policy_hash or s.get('policy')!=self.policy:
             raise RecoveryRequired('session policy changed')
         if s["state"] in ("DONE","EXPIRED"):return s
         view=await self.backend.inspect()
@@ -136,7 +147,8 @@ class SingleCycle:
         pnl=view.get("pnl_before_funding")
         pnl=D(str(pnl)) if pnl is not None else None
         loss=pnl is None or not pnl.is_finite() or pnl<=D("-.25")
-        imbalanced=positions["entropy"]+positions["lighter"]!=0 or positions["entropy"]>0 or positions["lighter"]<0
+        sign=1 if self.policy['direction']=='BUY_ENTROPY' else -1
+        imbalanced=positions['entropy']+positions['lighter']!=0 or positions['entropy']*sign<0 or positions['lighter']*sign>0
         over_cap=any(abs(q)*D(str(view[v+('_ask' if q<0 else '_bid')]))>D(11) for v,q in positions.items())
         reducing=s["entry_disabled"] or loss or imbalanced or over_cap or exit_edge<=D(2) or self.now()>=s["deadline"]
         if reducing:

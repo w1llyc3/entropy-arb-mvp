@@ -8,7 +8,7 @@ import threading
 import time
 import uuid
 
-from entropy_arb.auto_single_cycle import POLICY
+from entropy_arb.auto_single_cycle import POLICY,policy_for
 from entropy_arb.live_execution import LIVE_ACK
 from entropy_arb.live_transport import read_operator_env
 from entropy_arb.ownership import OwnerLock
@@ -36,6 +36,8 @@ class LiveSessions:
         self.db.row_factory=sqlite3.Row
         self.db.execute('PRAGMA synchronous=FULL')
         self.db.execute('CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY,key TEXT UNIQUE NOT NULL,created REAL NOT NULL)')
+        if 'policy' not in {r[1] for r in self.db.execute('PRAGMA table_info(sessions)')}:
+            self.db.execute('ALTER TABLE sessions ADD COLUMN policy TEXT')
 
     def close(self):
         # Workers intentionally survive closing/restarting the dashboard.
@@ -62,7 +64,9 @@ class LiveSessions:
     def _row(self,sid):
         row=self.db.execute('SELECT * FROM sessions WHERE id=?',(sid,)).fetchone()
         if not row:raise KeyError(sid)
-        return dict(row)
+        out=dict(row);out['policy']=json.loads(out['policy']) if out['policy'] else dict(POLICY)
+        if out['policy']!=policy_for(out['policy']['direction']):raise SessionConflict('stored real policy mismatch')
+        return out
 
     def _state(self,sid):return self.directory/self._row(sid)['id']
 
@@ -81,17 +85,18 @@ class LiveSessions:
                     with readonly(state/'cycle.sqlite') as db:
                         r=db.execute('SELECT payload FROM cycle WHERE id=1').fetchone()
                         cycle=json.loads(r[0]) if r else None
+                        if cycle and cycle.get('policy')!=row['policy']:raise ValueError('cycle policy mismatch')
                         events=[dict(r) for r in db.execute('SELECT observed,kind FROM audit ORDER BY seq DESC LIMIT 100')]
                 if (state/'ledger.sqlite').exists():
                     with readonly(state/'ledger.sqlite') as db:
                         orders=[dict(r) for r in db.execute('SELECT id,operation_id,venue,market,qty,limit_px,is_buy,reduce_only,submit_state,outcome,filled FROM legs ORDER BY rowid')]
                         fills=[dict(r) for r in db.execute('SELECT leg_id,qty,price,fee FROM fills ORDER BY rowid')]
             except (sqlite3.Error,ValueError):
-                return dict(id=sid,created=row['created'],state='EVIDENCE_UNAVAILABLE',mode='REAL_AUTOMATIC',policy=POLICY,orders=[],fills=[],events=[],worker_running=self._running(sid))
+                return dict(id=sid,created=row['created'],state='EVIDENCE_UNAVAILABLE',mode='REAL_AUTOMATIC',policy=row['policy'],orders=[],fills=[],events=[],worker_running=self._running(sid))
             running=self._running(sid)
             terminal=cycle and cycle.get('state') in ('DONE','EXPIRED')
             status=cycle['state'] if terminal or running and cycle else 'STARTING' if running else 'RECOVERY_REQUIRED'
-            return dict(id=sid,created=row['created'],state=status,mode='REAL_AUTOMATIC',policy=POLICY,
+            return dict(id=sid,created=row['created'],state=status,mode='REAL_AUTOMATIC',policy=row['policy'],
                 cycle=cycle,orders=orders,fills=fills,events=events,worker_running=running,
                 stop_requested=(state/'STOP').exists(),settlement_verified=False,
                 report_type='REAL_EXECUTION_EVIDENCE_NOT_SETTLEMENT',financial_complete=bool(terminal and cycle.get('financial_complete')))
@@ -106,25 +111,28 @@ class LiveSessions:
     def _launch(self,sid,*,resume=False):
         state=self._state(sid);state.mkdir(parents=True,exist_ok=True)
         args=[str(self.python),'-m','entropy_arb.auto_live','run','--env-file',str(self.env_file),
-              '--state-dir',str(state),'--accept-real-orders',LIVE_ACK]
+              '--state-dir',str(state),'--accept-real-orders',LIVE_ACK,'--direction',self._row(sid)['policy']['direction']]
         if resume:args.append('--resume')
         # No shell, no environment changes, no credentials in argv or UI.
         with (state/('worker-'+str(time.time_ns())+'.log')).open('ab') as log:
             self.children[sid]=self.launcher(args,cwd=ROOT,stdin=subprocess.DEVNULL,stdout=log,stderr=log,
                 creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
 
-    def start(self,key):
+    def start(self,key,direction='SELL_ENTROPY'):
+        policy=policy_for(direction)
         if not isinstance(key,str) or not 1<=len(key)<=128:raise ValueError('invalid idempotency key')
         with self.lock:
             previous=self.db.execute('SELECT id FROM sessions WHERE key=?',(key,)).fetchone()
-            if previous:return self.report(previous['id'])
+            if previous:
+                if self._row(previous['id'])['policy']!=policy:raise SessionConflict('idempotency key reused with a different direction')
+                return self.report(previous['id'])
             snapshot=self.snapshot()
             if snapshot['active']:raise SessionConflict('existing real session requires recovery; no new entry')
             if not snapshot['readiness']['ready']:raise SessionConflict('real entry gates closed: '+','.join(snapshot['readiness']['blockers']))
             sid=uuid.uuid4().hex
             # Receipt precedes launch. A crash here blocks/requires recovery; replay
             # must never create another worker or allocate another session budget.
-            self.db.execute('INSERT INTO sessions VALUES(?,?,?)',(sid,key,time.time()))
+            self.db.execute('INSERT INTO sessions(id,key,created,policy) VALUES(?,?,?,?)',(sid,key,time.time(),json.dumps(policy,sort_keys=True)))
             self._launch(sid)
             return self.report(sid)
 

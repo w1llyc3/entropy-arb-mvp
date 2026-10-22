@@ -205,3 +205,49 @@ def test_price_rounding_stays_within_one_bp():
     px=limits(view)
     assert px['entropy']>=D(view['entropy_bid'])*D('.9999')
     assert px['lighter']<=D(view['lighter_ask'])*D('1.0001')
+
+
+def test_buy_entropy_cycle_uses_reverse_signal_inventory_and_exit(tmp_path):
+    j=CycleJournal(tmp_path/'buy.sqlite');b=Backend()
+    c=SingleCycle(j,b,direction='BUY_ENTROPY');c.authorize(live_enabled=True)
+    original=b.send
+    async def send(op):
+        await original(op)
+        if op=='entry':b.view['positions']=dict(entropy='.1',lighter='-.1')
+    b.send=send
+    async def workflow():
+        await c.tick();assert not b.sent  # SELL signal must never trigger BUY.
+        b.view.update(entropy_bid='99.99',entropy_ask='100',lighter_bid='100.12',lighter_ask='100.13')
+        await c.tick();assert b.sent==['entry']
+        await c.tick();assert b.sent==['entry']  # Correct inventory signs are held.
+        b.view.update(entropy_bid='100',entropy_ask='100.001',lighter_bid='100',lighter_ask='100.01')
+        await c.tick();assert b.sent==['entry','exit1']
+        assert (await c.tick())['state']=='DONE'
+    try:asyncio.run(workflow())
+    finally:j.close()
+
+
+def test_direction_cannot_be_swapped_after_authorization(tmp_path):
+    j=CycleJournal(tmp_path/'frozen.sqlite')
+    try:
+        SingleCycle(j,Backend(),direction='BUY_ENTROPY').authorize(live_enabled=True)
+        other=SingleCycle(j,Backend(),direction='SELL_ENTROPY')
+        with pytest.raises(RecoveryRequired):other.recover()
+        with pytest.raises(RecoveryRequired):asyncio.run(other.tick())
+    finally:j.close()
+
+
+def test_buy_entropy_limits_scope_and_last_second_signal():
+    view=dict(entropy_bid='99.99',entropy_ask='100',lighter_bid='100.12',lighter_ask='100.13',
+        positions=dict(entropy='.1',lighter='-.1'),
+        market_rules={v:dict(price_decimals=2) for v in ('entropy','lighter')})
+    op=entry()
+    for l in op['legs']:l['is_buy']=l['venue']=='entropy'
+    prices=limits(view,direction='BUY_ENTROPY')
+    for l in op['legs']:l['limit_px']=str(prices[l['venue']])
+    validate_scope(op,'BUY_ENTROPY')
+    with pytest.raises(RecoveryRequired):validate_scope(op,'SELL_ENTROPY')
+    books={v:([(D(view[v+'_bid']),D(1))],[(D(view[v+'_ask']),D(1))]) for v in ('entropy','lighter')}
+    validate_entry_market(op,books,'BUY_ENTROPY')
+    close=limits(view,reducing=True,direction='BUY_ENTROPY')
+    assert close['entropy']<=D(view['entropy_bid']) and close['lighter']>=D(view['lighter_ask'])
