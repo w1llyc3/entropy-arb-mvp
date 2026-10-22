@@ -17,13 +17,14 @@ from entropy_arb.live_check import run
 from entropy_arb.release_gate import candidate_digest,read_artifact
 
 
-async def collect(env_file):
+async def collect(env_file,*,lease=None,state_dir=None):
     digest=candidate_digest(ROOT)
     sdk=subprocess.run([sys.executable,str(ROOT/'tools/check_live_sdk.py')],cwd=ROOT,capture_output=True,text=True,timeout=30)
     if sdk.returncode:raise RuntimeError('SDK check unavailable')
     sdk=json.loads(sdk.stdout)
     started=time.time()
-    def args(command):return Namespace(command=command,env_file=env_file,state_dir=str(ROOT/'.web/manual-live-test'),authenticated_read=True)
+    def args(command):return Namespace(command=command,env_file=env_file,
+        state_dir=str(state_dir or ROOT/'.web/manual-live-test'),authenticated_read=True,_account_lease=lease)
     preflight=await run(args('preflight'))
     history=await run(args('history-audit'))
     if candidate_digest(ROOT)!=digest:raise RuntimeError('candidate changed during checks')

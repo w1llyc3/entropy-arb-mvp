@@ -30,7 +30,7 @@ def runtime(tmp_path,monkeypatch):
                 import time
                 return [] if state.get('agent_invalid') else [dict(address='0x'+'2'*40,validUntil=int(time.time()*1000)+86400000)]
             if kind=='meta': return dict(universe=[dict(name='io:SNDK',szDecimals=2)])
-            if kind=='l2Book': return dict(levels=[[dict(px='1599.9',sz='1')],[dict(px='1600',sz='1')]])
+            if kind=='l2Book': return dict(levels=[[dict(px=state.get('entropy_bid','1599.9'),sz='1')],[dict(px=state.get('entropy_ask','1600'),sz='1')]])
             if kind=='openOrders': return []
             if kind=='clearinghouseState': return dict(withdrawable='1000',assetPositions=[dict(position=dict(coin='io:SNDK',szi=str(state['e'])))])
             if kind=='orderStatus':
@@ -54,7 +54,7 @@ def runtime(tmp_path,monkeypatch):
                 positions=[dict(market_id=139,position=str(abs(state['h'])),sign=1 if state['h']>=0 else -1,pending_order_count=0)])])
             if path=='accountActiveOrders': return dict(code=200,orders=[])
             if path=='accountInactiveOrders': return dict(code=200,orders=state['lighter'],next_cursor='')
-            if path=='orderBookOrders': return dict(code=200,bids=[dict(price='1599',remaining_base_amount='1')],asks=[dict(price='1599.1',remaining_base_amount='1')])
+            if path=='orderBookOrders': return dict(code=200,bids=[dict(price=state.get('lighter_bid','1599'),remaining_base_amount='1')],asks=[dict(price=state.get('lighter_ask','1599.1'),remaining_base_amount='1')])
             if path=='trades':
                 r=next(r for r in state['lighter'] if str(r['order_index'])==p['order_index_str'])
                 ask=r['is_ask']; side='ask' if ask else 'bid'; other='bid' if ask else 'ask'
@@ -91,6 +91,69 @@ def runtime(tmp_path,monkeypatch):
     def args(command,**kw):
         return Namespace(env_file=str(env),state_dir=str(tmp_path/'state'),command=command,ack=LIVE_ACK,**kw)
     return state,args,env
+
+
+def test_auto_scope_cap_blocks_before_transaction_keys(runtime,monkeypatch):
+    state,args,_=runtime
+    from entropy_arb.auto_single_cycle import POLICY_HASH
+    from entropy_arb.live_transport import read_operator_env
+    def guarded(path,**kwargs):
+        assert not kwargs.get('secrets'), 'automatic cap must fail before transaction keys'
+        return read_operator_env(path,**kwargs)
+    async def workflow():
+        op=await run(args('prepare',key='entry',qty='.01',buy='lighter',price_entropy='1599.9',price_lighter='1599.1'))
+        monkeypatch.setattr('entropy_arb.live_check.read_operator_env',guarded)
+        with pytest.raises(RecoveryRequired,match='11 entry cap'):
+            await run(args('send',operation=op['operation']['id'],_auto_scope=POLICY_HASH))
+        assert state['sends']==0
+    asyncio.run(workflow())
+
+
+def test_auto_scope_uses_real_dispatcher_contract_with_synthetic_venues(runtime):
+    state,args,_=runtime
+    state.update(entropy_bid='100.12',entropy_ask='100.13',lighter_bid='99.99',lighter_ask='100')
+    from entropy_arb.auto_single_cycle import POLICY_HASH
+    async def workflow():
+        op=await run(args('prepare',key='auto-entry',qty='.1',buy='lighter',price_entropy='100.11',price_lighter='100.01'))
+        first=await run(args('send',operation=op['operation']['id'],_auto_scope=POLICY_HASH))
+        assert not first['evidence_errors'] and state['sends']==2
+        await run(args('send',operation=op['operation']['id'],_auto_scope=POLICY_HASH))
+        assert state['sends']==2  # Replay never crosses SDK boundary again.
+        close=await run(args('prepare-close',key='auto-exit',price_entropy='100.14',price_lighter='99.99'))
+        await run(args('send',operation=close['operation']['id'],_auto_scope=POLICY_HASH))
+        assert state['sends']==4 and state['e']==state['h']==0
+    asyncio.run(workflow())
+
+
+def test_auto_inspect_projects_exchange_quantity_and_known_fees(runtime):
+    state,args,_=runtime
+    async def workflow():
+        op=await run(args('prepare',key='entry',qty='.01',buy='entropy',price_entropy='1600',price_lighter='1599'))
+        await run(args('send',operation=op['operation']['id']))
+        view=await run(args('auto-inspect'))
+        assert view['positions_match'] and view['fees_complete'] and not view['evidence_errors']
+        assert D(view['positions']['entropy'])==state['e']
+        assert view['market_rules']['entropy']['size_decimals']==2
+        state['missing_fees']=True
+        view=await run(args('auto-inspect'))
+        assert view['positions_match'] and not view['fees_complete']
+        assert not view['evidence_errors']  # Quantity may be verified without financial settlement.
+    asyncio.run(workflow())
+
+
+def test_borrowed_auto_lease_preserves_lifetime_ownership(runtime):
+    state,args,_=runtime
+    from entropy_arb.ownership import AccountLease
+    accounts=dict(entropy='0x'+'1'*40,lighter='7')
+    first=AccountLease(accounts);second=AccountLease(accounts)
+    assert first.acquire()
+    try:
+        asyncio.run(run(args('auto-inspect',_account_lease=first)))
+        assert first.matches(accounts) and not second.acquire()
+        with pytest.raises(RecoveryRequired,match='accounts owned'):
+            asyncio.run(run(args('query')))
+    finally:first.close();second.close()
+    assert second.acquire();second.close()
 
 
 def test_unknown_fees_do_not_trap_verified_inventory_or_fabricate_financial_fills(runtime):

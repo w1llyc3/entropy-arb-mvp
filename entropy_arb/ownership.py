@@ -50,3 +50,24 @@ def account_locks(accounts,directory=None):
     """Lock each venue/account, not only a pair (pairs may overlap one leg)."""
     return [OwnerLock(dict(venue=name,account=account,market='SNDK',deployment='io/lighter-mainnet'),directory)
             for name,account in sorted(accounts.items()) if account!='unconfigured']
+
+
+class AccountLease:
+    """Lifetime account ownership borrowed by in-process automatic commands."""
+    def __init__(self,accounts,directory=None):
+        self.accounts=dict(accounts);self.active=False
+        self.locks=[OwnerLock(dict(market='SNDK',deployment='io/lighter-mainnet',accounts=accounts),directory),
+                    *account_locks(accounts,directory)]
+
+    def acquire(self):
+        if self.active:raise RuntimeError('lease already held')
+        for lock in self.locks:
+            if not lock.acquire():self.close();return False
+        self.active=True;return True
+
+    def matches(self,accounts):
+        return self.active and self.accounts==accounts and all(lock.handle is not None for lock in self.locks)
+
+    def close(self):
+        for lock in reversed(self.locks):lock.close()
+        self.active=False

@@ -10,7 +10,8 @@ import json
 from pathlib import Path
 import time
 
-FILES=('entropy_arb/release_gate.py','entropy_arb/live_adapter.py','entropy_arb/live_check.py',
+FILES=('entropy_arb/auto_live.py','entropy_arb/auto_single_cycle.py',
+       'entropy_arb/release_gate.py','entropy_arb/live_adapter.py','entropy_arb/live_check.py',
        'entropy_arb/live_execution.py','entropy_arb/live_transport.py','entropy_arb/storage.py',
        'entropy_arb/execution.py','entropy_arb/history_audit.py','entropy_arb/ownership.py',
        'entropy_arb/workbench.py','entropy_arb/paper_session.py','entropy_arb/session_reconciliation.py',
@@ -92,12 +93,14 @@ def evaluate(root,paths,*,now=None,accounts=None):
                 settlement_verified=False,scope='one reviewed manual SNDK entry only; financial/settlement evidence may remain pending')
 
 
-def require_manual_entry_evidence(root,*,accounts):
+def require_manual_entry_evidence(root,*,accounts,readonly_path=None):
     from .storage import RecoveryRequired
     try:
         path=Path(root)/'.web/prelive-validation/release.json'
         envelope=json.loads(path.read_text(encoding='utf-8'))
-        result=evaluate(root,envelope['artifacts'],accounts=accounts)
+        paths=dict(envelope['artifacts'])
+        if readonly_path is not None:paths['readonly']=str(readonly_path)
+        result=evaluate(root,paths,accounts=accounts)
     except Exception:
         raise RecoveryRequired('manual entry validation evidence missing or invalid') from None
     if not result['manual_entry_evidence_ready']:

@@ -19,7 +19,7 @@ from .execution_contract import BeforeSubmitError
 from .live_adapter import MarketRules,HyperliquidAdapter,LighterAdapter,decimal,integer
 from .live_execution import ManualLiveExecutor,LIVE_ACK
 from .live_transport import RestTransport,read_operator_env,make_signers,make_read_signer,inspect_operator_env,ExchangeReadError
-from .ownership import OwnerLock,account_locks
+from .ownership import OwnerLock,account_locks,AccountLease
 from .storage import Ledger,LegSpec,RecoveryRequired,EvidenceConflict,TERMINAL
 from .history_audit import audit as audit_history
 from .release_gate import require_manual_entry_evidence,account_digest
@@ -221,15 +221,19 @@ async def run(args):
     account_owner=OwnerLock(dict(market='SNDK',deployment='io/lighter-mainnet',accounts=accounts))
     locks=account_locks(accounts)
     signer_owner=None
+    lease=getattr(args,'_account_lease',None)
+    if lease is not None and (not isinstance(lease,AccountLease) or not lease.matches(accounts)):
+        raise RecoveryRequired('automatic account lease missing or mismatched')
     if not owner.acquire(): raise RecoveryRequired('test state owned by another process')
     ledger=None; signer=None
     try:
-        if not account_owner.acquire(): raise RecoveryRequired('accounts owned by another service')
-        for lock in locks:
-            if not lock.acquire(): raise RecoveryRequired('overlapping account owned by another service')
+        if lease is None:
+            if not account_owner.acquire(): raise RecoveryRequired('accounts owned by another service')
+            for lock in locks:
+                if not lock.acquire(): raise RecoveryRequired('overlapping account owned by another service')
         state.mkdir(parents=True,exist_ok=True)
         ledger=Ledger(state/'ledger.sqlite')
-        domain=dict(mode='MANUAL_LIVE_TEST',accounts=accounts)
+        domain=dict(mode='AUTO_SINGLE_CYCLE' if lease is not None else 'MANUAL_LIVE_TEST',accounts=accounts)
         old=ledger.get_setting('account_domain')
         if old and old!=domain: raise RecoveryRequired('test ledger domain mismatch')
         ledger.set_setting('account_domain',domain)
@@ -238,7 +242,16 @@ async def run(args):
                 operation=ledger.operation(args.operation)
                 if operation['state']!='INTENT_COMMITTED':
                     return dict(sent=False,replayed=True,operation=operation)
-                if operation['intent']=='open':require_manual_entry_evidence(ROOT,accounts=accounts)
+                if getattr(args,'_auto_scope',None) is not None:
+                    from .auto_single_cycle import POLICY_HASH
+                    from .auto_live import validate_scope
+                    if args._auto_scope!=POLICY_HASH:raise RecoveryRequired('automatic policy mismatch')
+                    validate_scope(operation)
+                if operation['intent']=='open':
+                    extra={}
+                    if getattr(args,'_auto_scope',None) is not None:
+                        extra['readonly_path']=getattr(args,'_auto_readonly_path',None)
+                    require_manual_entry_evidence(ROOT,accounts=accounts,**extra)
             values=read_operator_env(args.env_file,secrets=True)
         if args.command=='abort-plan':
             operation=ledger.operation(args.operation)
@@ -297,6 +310,26 @@ async def run(args):
                     observed_positions={n:str(s.position) for n,s in snapshots.items()},
                     positions_observed_match=all(s.position==expected[n] for n,s in snapshots.items()),
                     settlement_verified=False,automatic_live_enabled=False)
+            if args.command=='auto-inspect':
+                errors=await refresh_orders(ledger,adapters,quantity_only=True)
+                snapshots,_=await observe(rest,accounts,rules)
+                operations=ledger.all_operations()
+                expected={n:D(0) for n in accounts}
+                fees_complete=True;cash=D(0)
+                for op in operations:
+                    for leg in op['legs']:
+                        expected[leg['venue']]+=D(leg['filled'])*(1 if leg['is_buy'] else -1)
+                        evidence=ledger.get_setting('execution-quantity:'+leg['id'])
+                        if leg['submit_state']!='PREPARED' and not (quantity_verified(ledger,leg) and evidence.get('fees_verified')):
+                            fees_complete=False
+                        for f in ledger.db.execute('SELECT qty,price,fee FROM fills WHERE leg_id=?',(leg['id'],)):
+                            cash+=D(f['qty'])*D(f['price'])*(-1 if leg['is_buy'] else 1)-D(f['fee'])
+                return dict(operations=operations,evidence_errors=errors,terminal_states=sorted(TERMINAL),
+                    positions={n:str(s.position) for n,s in snapshots.items()},
+                    positions_match=all(s.position==expected[n] for n,s in snapshots.items()),
+                    outstanding_orders=any(s.open_orders for s in snapshots.values()),
+                    fees_complete=fees_complete,cash_flow=str(cash),
+                    market_rules={n:dict(size_decimals=r.size_decimals,price_decimals=r.price_decimals) for n,r in rules.items()})
             if args.command in ('prepare','prepare-close'):
                 await fee_guard(rest,accounts,scale,required=args.command=='prepare')
                 errors=await refresh_orders(ledger,adapters,quantity_only=args.command=='prepare-close')
@@ -367,6 +400,9 @@ async def run(args):
                     if not baseline or snapshots[leg.venue].position!=D(json.loads(baseline[0])['position']):
                         raise RecoveryRequired('position changed since plan; query before sending')
                 check_specs(specs,snapshots,books,rules)
+                if getattr(args,'_auto_scope',None) is not None:
+                    from .auto_live import validate_entry_market
+                    validate_entry_market(op,books)
                 await asyncio.wait_for(executor.execute(args.operation),12)
                 errors=await refresh_orders(ledger,adapters)
                 return dict(operation=ledger.operation(args.operation),evidence_errors=errors,settlement_verified=False)
@@ -398,6 +434,7 @@ def main(argv=None):
     sub=parser.add_subparsers(dest='command',required=True)
     sub.add_parser('config-check')
     sub.add_parser('preflight'); sub.add_parser('query'); sub.add_parser('contract-check'); sub.add_parser('signer-check'); sub.add_parser('history-audit')
+    sub.add_parser('auto-inspect')  # Query-only projection; never a send command.
     p=sub.add_parser('abort-plan'); p.add_argument('--operation',required=True)
     for name in ('prepare','prepare-close'):
         p=sub.add_parser(name); p.add_argument('--key',required=True)

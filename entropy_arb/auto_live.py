@@ -1,0 +1,211 @@
+"""Isolated real single-cycle runner. One startup authorization, no per-order prompt.
+
+Default command is read-only status. Never imported by the record-only dashboard.
+"""
+import argparse
+import asyncio
+from decimal import Decimal as D, ROUND_CEILING, ROUND_FLOOR, ROUND_DOWN
+import json
+import logging
+from pathlib import Path
+import re
+import sqlite3
+import subprocess
+import time
+from types import SimpleNamespace
+
+import aiohttp
+
+from .auto_single_cycle import POLICY, POLICY_HASH, CycleJournal, SingleCycle
+from .continuity import ClockContinuity
+from .live_check import run as command
+from .live_execution import LIVE_ACK
+from .live_transport import read_operator_env
+from .ownership import AccountLease,OwnerLock
+from .paper_session import PaperSession
+from .release_gate import require_manual_entry_evidence
+from .session_books import SessionBooks
+from .storage import RecoveryRequired
+
+ROOT=Path(__file__).resolve().parents[1]
+
+
+def validate_scope(operation):
+    """Run again inside send, before transaction signer construction."""
+    if operation['intent']=='open':
+        if len(operation['legs'])!=2 or {l['venue'] for l in operation['legs']}!={'entropy','lighter'}:
+            raise RecoveryRequired('automatic SNDK pair required')
+        quantities=[]
+        for leg in operation['legs']:
+            q,p=D(leg['qty']),D(leg['limit_px'])
+            if leg['market']!='SNDK' or bool(leg['is_buy'])!=(leg['venue']=='lighter') or leg['reduce_only']:
+                raise RecoveryRequired('automatic direction/symbol mismatch')
+            if not q.is_finite() or not p.is_finite() or q<=0 or p<=0 or q*p>D(11):
+                raise RecoveryRequired('automatic $11 entry cap')
+            quantities.append(q)
+        if quantities[0]!=quantities[1]:raise RecoveryRequired('automatic matched quantity required')
+    elif operation['intent']=='reduce':
+        if any(l['market']!='SNDK' or not l['reduce_only'] for l in operation['legs']):
+            raise RecoveryRequired('automatic exit must reduce owned SNDK')
+    else:raise RecoveryRequired('unexpected automatic intent')
+
+
+def validate_entry_market(operation,books):
+    if operation['intent']!='open':return
+    eb=max(p for p,q in books['entropy'][0]);la=min(p for p,q in books['lighter'][1])
+    if (eb/la-1)*10000<D('10.8'):raise RecoveryRequired('entry signal disappeared before send')
+    for leg in operation['legs']:
+        bid,ask=books[leg['venue']]
+        best=min(p for p,q in ask) if leg['is_buy'] else max(p for p,q in bid)
+        px=D(leg['limit_px'])
+        if (leg['is_buy'] and px>best*D('1.0001')) or (not leg['is_buy'] and px<best*D('.9999')):
+            raise RecoveryRequired('entry price exceeds 1bp adverse limit')
+
+
+def limits(view,reducing=False):
+    prices={}
+    for venue in ('entropy','lighter'):
+        # Opening: sell entropy / buy lighter. Exits reverse those sides.
+        buy=(venue=='lighter') != reducing
+        top=D(str(view[venue+('_ask' if buy else '_bid')]))
+        px=top*(D('1.0001') if buy else D('.9999'))
+        decimals=int(view['market_rules'][venue]['price_decimals'])
+        if venue=='entropy':decimals=min(decimals,max(0,4-px.adjusted()))
+        prices[venue]=px.quantize(D(1).scaleb(-decimals),rounding=ROUND_FLOOR if buy else ROUND_CEILING)
+    return prices
+
+
+class RealBackend:
+    def __init__(self,env_file,state,feed,lease):
+        self.env_file,self.state,self.feed,self.lease=env_file,state,feed,lease
+        self.readonly_path=None
+
+    async def call(self,name,**kwargs):
+        args=SimpleNamespace(command=name,env_file=str(self.env_file),state_dir=str(self.state),
+            authenticated_read=True,ack=LIVE_ACK,_account_lease=self.lease,_auto_scope=POLICY_HASH,
+            _auto_readonly_path=self.readonly_path,**kwargs)
+        return await command(args)
+
+    async def inspect(self):
+        view=await self.call('auto-inspect')
+        for op in view['operations']:validate_scope(op)
+        if sum(op['intent']=='open' for op in view['operations'])>1 or len(view['operations'])>5:
+            raise RecoveryRequired('unexpected automatic ledger budget')
+        view['quotes_valid']=PaperSession.valid_books(self.feed.books,time.time())
+        if view['outstanding_orders'] and all(l['outcome'] in view['terminal_states'] for o in view['operations'] for l in o['legs']):
+            view['positions_match']=False
+        if view['quotes_valid']:
+            for venue,b in self.feed.books.items():
+                view[venue+'_bid']=str(b.best_bid());view[venue+'_ask']=str(b.best_ask())
+            marked=sum(D(view['positions'][v])*D(view[v+('_bid' if D(view['positions'][v])>=0 else '_ask')]) for v in ('entropy','lighter'))
+            view['pnl_before_funding']=str(D(view['cash_flow'])+marked) if view['fees_complete'] else None
+        return view
+
+    async def prepare_open(self,view):
+        # Refresh read-only account evidence automatically, before any entry intent.
+        # Retain each artifact instead of overwriting previous failed observations.
+        from tools.prelive_readonly import collect
+        result=await collect(str(self.env_file),lease=self.lease,state_dir=self.state)
+        path=self.state/('readonly-'+str(time.time_ns())+'.json')
+        path.write_text(json.dumps(result,indent=2),encoding='utf-8')
+        self.readonly_path=path
+        require_manual_entry_evidence(ROOT,accounts=self.lease.accounts,readonly_path=path)
+        prices=limits(view)
+        decimals=min(int(r['size_decimals']) for r in view['market_rules'].values())
+        q=(D(11)/max(prices.values())).quantize(D(1).scaleb(-decimals),rounding=ROUND_DOWN)
+        if q<=0:raise RecoveryRequired('$11 cannot meet common quantity grid')
+        op=(await self.call('prepare',key='auto-single-entry-v1',qty=str(q),buy='lighter',
+            price_entropy=str(prices['entropy']),price_lighter=str(prices['lighter'])))['operation']
+        validate_scope(op);return op
+
+    async def prepare_close(self,view,number):
+        if not PaperSession.valid_books(self.feed.books,time.time()):raise RecoveryRequired('exit quote expired')
+        prices=limits(view,reducing=True)
+        return (await self.call('prepare-close',key='auto-owned-reduce-'+str(number),
+            price_entropy=str(prices['entropy']),price_lighter=str(prices['lighter'])))['operation']
+
+    async def send(self,operation):
+        if not PaperSession.valid_books(self.feed.books,time.time()):raise RecoveryRequired('quote expired; intent retained unsent')
+        return await self.call('send',operation=operation)
+
+    async def cancel(self,leg):
+        return await self.call('cancel',leg=leg,key='auto-cancel-'+leg)
+
+    async def abort(self,operation):
+        return await self.call('abort-plan',operation=operation)
+
+
+async def run(args):
+    state=Path(args.state_dir).resolve()
+    if args.command=='status':
+        path=state/'cycle.sqlite'
+        if not path.exists():return dict(mode='OFF',real_orders_sent_by_this_command=0)
+        db=sqlite3.connect(path.as_uri()+'?mode=ro',uri=True)
+        try:row=db.execute('SELECT payload FROM cycle WHERE id=1').fetchone()
+        finally:db.close()
+        return dict(session=json.loads(row[0]) if row else None,real_orders_sent_by_this_command=0)
+    if args.accept_real_orders!=LIVE_ACK:raise RecoveryRequired('one-time real session authorization required')
+    if state in ((ROOT/'.web').resolve(),(ROOT/'.web/session-workbench').resolve(),(ROOT/'.web/manual-live-test').resolve()):
+        raise RecoveryRequired('automatic runner requires isolated state directory')
+    public=read_operator_env(args.env_file,secrets=False)
+    accounts=dict(entropy=public.get('ENTROPY_HL_ACCOUNT','').lower(),lighter=public.get('LIGHTER_ACCOUNT_INDEX',''))
+    if not re.fullmatch('0x[0-9a-f]{40}',accounts['entropy']) or not accounts['lighter'].isdigit():
+        raise RecoveryRequired('invalid public account configuration')
+    accounts['lighter']=str(int(accounts['lighter']))
+    current=subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip()
+    if public.get('ENTROPY_LIVE_TEST')!='YES' or public.get('ENTROPY_REVIEWED_COMMIT')!=current:
+        raise RecoveryRequired('deployment opt-in and reviewed code commit required')
+    if subprocess.check_output(['git','status','--porcelain'],cwd=ROOT,text=True).strip():
+        raise RecoveryRequired('reviewed execution checkout must be clean')
+    # Same conservative runtime evidence, plus this module's separate single-
+    # cycle authorization. Never treats manual evidence as unlimited auto release.
+    # Recovery may reduce verified owned inventory even after entry evidence ages.
+    if not args.resume:require_manual_entry_evidence(ROOT,accounts=accounts)
+    lease=AccountLease(accounts);owner=OwnerLock(dict(automatic_state=str(state)))
+    if not owner.acquire():raise RecoveryRequired('automatic state already owned')
+    journal=None;feed=None
+    try:
+        if not lease.acquire():raise RecoveryRequired('another executor owns these accounts')
+        state.mkdir(parents=True,exist_ok=True)
+        journal=CycleJournal(state/'cycle.sqlite')
+        feed=SessionBooks()
+        backend=RealBackend(args.env_file,state,feed,lease)
+        controller=SingleCycle(journal,backend)
+        if args.resume:controller.recover()
+        else:controller.authorize(live_enabled=True)
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=7),trust_env=True) as http:
+            await feed.select('SNDK',http)
+            continuity=ClockContinuity()
+            while True:
+                if continuity.observe():
+                    controller.stop('CLOCK_OR_SCHEDULER_INTERRUPTION')
+                    for b in feed.books.values():b.clear()
+                if (state/'STOP').exists():controller.stop()
+                try:result=await controller.tick()
+                except Exception as exc:
+                    controller.stop('COMMAND_ERROR_'+type(exc).__name__)
+                    result=journal.load()
+                if result['state'] in ('DONE','EXPIRED'):return dict(session=result,automatic_reentry=False)
+                await asyncio.sleep(1)
+    finally:
+        if feed:await feed.close()
+        if journal:journal.close()
+        lease.close();owner.close()
+
+
+def main(argv=None):
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--env-file',type=Path,default=ROOT/'.env.live')
+    p.add_argument('--state-dir',type=Path,default=ROOT/'.web/auto-single-cycle')
+    p.add_argument('--accept-real-orders',default='')
+    p.add_argument('--resume',action='store_true')
+    p.add_argument('command',choices=['status','run'],default='status',nargs='?')
+    args=p.parse_args(argv)
+    logging.disable(logging.CRITICAL)
+    try:print(json.dumps(asyncio.run(run(args)),default=str));return 0
+    except Exception as exc:
+        # SDK/network exceptions may contain secrets: never print their text.
+        print(json.dumps(dict(ok=False,category=type(exc).__name__,message='automatic runner blocked; no blind retry')));return 1
+
+
+if __name__=='__main__':raise SystemExit(main())

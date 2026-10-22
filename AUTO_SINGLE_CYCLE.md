@@ -1,0 +1,92 @@
+# SNDK bounded automatic execution
+
+This isolated CLI connects strategy decisions to the existing real Hyperliquid /
+Lighter adapters. It does not change the record-only collector or the PAPER web
+dashboard. No per-order UI confirmation is required after session authorization.
+Code availability is not deployment approval or evidence of real fills.
+
+## Current implemented scope
+
+- SNDK only: sell Entropy, buy Lighter. One paired opening for the lifetime of
+  the state directory; up to four separately verified reduce-only attempts.
+- Entry: executable bid/ask spread minus a **6.8 bp assumed cost buffer** >=4 bp.
+  Exit: Entropy ask / Lighter bid residual spread <=2 bp. The buffer is an
+  assumption, not a promise of net returns; funding is not included in P&L.
+- Opening order and per-venue inventory cap $11, maximum unhedged budget $11.
+  The common quantity grid must also satisfy actual minimum quantity/notional.
+  The runner never raises $11 to meet an exchange minimum.
+- Entry wait / session deadline 60 minutes. Once expired, no new entry; existing
+  managed inventory enters reduction. A flat, expired session is not a trade.
+- Confirmed-fill cash flow plus executable mark triggers reduction at -$0.25.
+  Unknown fees also trigger reduction once quantity ownership is verified.
+  $0.25 is a **trigger**, not a guaranteed loss ceiling. Execution latency,
+  partial fills, minimum quantities, funding and unavailable venues can prevent
+  immediate or complete closure.
+- Intent and lifetime budgets persist before send. SDK dispatch uses existing
+  stable client IDs and transactional claim. A claimed intent is never resent.
+- UNKNOWN/pending, mismatched positions or incomplete quantity evidence block
+  new entries. Cancellation uses only owned IDs and a stable cancellation key.
+  A proven PREPARED unsent plan can be aborted; UNKNOWN is never failed/unsent.
+- A process restart permanently disables new entry in that session. Resume
+  queries the exchange, then may reduce only verified owned inventory. Other
+  accounts, positions, manual ledgers and source-ledger operations are not adopted.
+- Account OS leases prevent overlapping manual/automatic executors. Each command
+  still performs identity, reviewed commit, order budget and exchange checks.
+- Clock discontinuity or a scheduler gap disables entry and invalidates books.
+  Stale books never authorize a blind exit. This is not proof of actual Windows
+  suspend/resume recovery.
+
+## Deployment prerequisites (not enabled by this change)
+
+The reviewed execution checkout must be clean, the operator's opt-in and reviewed
+commit must match HEAD, and runtime source/account evidence must qualify. Both
+new automatic modules are included in the source fingerprint; older source
+evidence cannot qualify this code. Existing exports are deliberately preserved
+and are not hidden to bypass the clean-checkout requirement.
+
+The existing conservative first-entry evidence is necessary, not a claim that
+unlimited automatic trading is qualified. The separate once-only authorization
+and hard-coded single-cycle policy bound this runner. Before entry, the runner
+automatically refreshes read-only SDK/account/history evidence and retains a
+timestamped artifact, then re-evaluates source, retained 24h soak ledger, actual
+Windows power events and account identity. Send rechecks this evidence, actual
+signal, depth and $11 cap. Expired entry evidence does not by itself block an
+already-owned inventory reduction after resume.
+
+## Operator interface
+
+Run with the pinned `.venv-live` Python. The default command is `status`; it does
+not read env, construct signers, authorize a session or send orders:
+
+```powershell
+.venv-live/Scripts/python.exe -m entropy_arb.auto_live status
+```
+
+`run` requires `--accept-real-orders` with the existing documented LIVE_ACK
+constant, an explicitly configured `--env-file` and a dedicated `--state-dir`.
+This is a startup session authorization, not a request for each order. It does
+not modify env, bypass evidence gates or turn on the web UI's live mode. The
+operator's approval to develop this feature has not started the runner.
+
+To stop entry safely, create a file named `STOP` in that state directory. The
+loop will cancel/query managed pending work and, when evidence and books allow,
+reduce owned inventory. It does not flatten unrelated positions. Killing the
+process is not a confirmed cancellation or closure. Restart using `--resume`
+with the same state directory; never delete state to reset the entry budget.
+
+Inspect `cycle.sqlite` audit events and `ledger.sqlite` for controller and order
+evidence. DONE means exchange-confirmed flat quantity; it does not prove funding
+or final financial settlement. RECOVERY_REQUIRED can remain blocked indefinitely
+if the exchange cannot establish ownership or fill identity; review is required.
+
+## Validation boundaries
+
+Automated tests inject synthetic venues and never submit to real accounts.
+They cover the controller lifecycle, concurrent ticks, timeout/restart budget,
+UNKNOWN, stale quotes, loss/partial-fill reductions, entry caps before key load,
+read-only quantity/fee projection and borrowed account ownership.
+
+This change does not claim real order timing, real fills, full financial
+settlement, 24-hour stability of this candidate, actual Windows recovery, or
+production readiness. The existing dashboard still runs RECORD_ONLY / PAPER;
+binding its controls to real automatic sessions is a separate integration.
