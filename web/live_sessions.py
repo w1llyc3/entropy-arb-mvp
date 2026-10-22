@@ -38,6 +38,8 @@ class LiveSessions:
         self.db.execute('CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY,key TEXT UNIQUE NOT NULL,created REAL NOT NULL)')
         if 'policy' not in {r[1] for r in self.db.execute('PRAGMA table_info(sessions)')}:
             self.db.execute('ALTER TABLE sessions ADD COLUMN policy TEXT')
+        self.db.execute('CREATE TABLE IF NOT EXISTS draft(id INTEGER PRIMARY KEY CHECK(id=1),version INTEGER NOT NULL,policy TEXT NOT NULL,updated REAL NOT NULL)')
+        self.db.execute('CREATE TABLE IF NOT EXISTS draft_commands(key TEXT PRIMARY KEY,payload TEXT NOT NULL,result TEXT NOT NULL)')
 
     def close(self):
         # Workers intentionally survive closing/restarting the dashboard.
@@ -105,8 +107,41 @@ class LiveSessions:
         with self.lock:
             rows=list(self.db.execute('SELECT id FROM sessions ORDER BY created DESC'))
             sessions=[self.report(r['id']) for r in rows]
-            return dict(policy=POLICY,readiness=self.readiness(),sessions=sessions,
+            return dict(policy=POLICY,draft=self.draft(),readiness=self.readiness(),sessions=sessions,
                 active=next((s for s in sessions if s['state'] not in ('DONE','EXPIRED') or s['worker_running']),None))
+
+    def draft(self):
+        with self.lock:
+            row=self.db.execute('SELECT version,policy,updated FROM draft WHERE id=1').fetchone()
+            if not row:return dict(version=0,policy=None,policy_hash=None,updated=None)
+            p=normalize_policy(json.loads(row['policy']))
+            return dict(version=row['version'],policy=p,policy_hash=policy_hash(p),updated=row['updated'])
+
+    def save_draft(self,key,rules,version):
+        policy=policy_from_rules(rules)
+        if not isinstance(key,str) or not 1<=len(key)<=128 or type(version) is not int or version<0:
+            raise ValueError('invalid draft command')
+        payload=json.dumps(dict(policy=policy,version=version),sort_keys=True)
+        with self.lock:
+            self.db.execute('BEGIN IMMEDIATE')
+            try:
+                previous=self.db.execute('SELECT * FROM draft_commands WHERE key=?',(key,)).fetchone()
+                if previous:
+                    if previous['payload']!=payload:raise SessionConflict('draft key reused with different parameters')
+                    result=json.loads(previous['result'])
+                else:
+                    if self.draft()['version']!=version:raise SessionConflict('draft changed in another window; refresh before saving')
+                    for row in self.db.execute('SELECT id FROM sessions').fetchall():
+                        report=self.report(row['id'])
+                        if report['state'] not in ('DONE','EXPIRED') or report['worker_running']:
+                            raise SessionConflict('running real session parameters are frozen')
+                    result=dict(version=version+1,policy=policy,policy_hash=policy_hash(policy),updated=time.time())
+                    self.db.execute('INSERT INTO draft VALUES(1,?,?,?) ON CONFLICT(id) DO UPDATE SET version=excluded.version,policy=excluded.policy,updated=excluded.updated',
+                        (result['version'],json.dumps(policy,sort_keys=True),result['updated']))
+                    self.db.execute('INSERT INTO draft_commands VALUES(?,?,?)',(key,payload,json.dumps(result,sort_keys=True)))
+                self.db.execute('COMMIT');return result
+            except BaseException:
+                self.db.execute('ROLLBACK');raise
 
     def _launch(self,sid,*,resume=False):
         state=self._state(sid);state.mkdir(parents=True,exist_ok=True)
@@ -123,7 +158,7 @@ class LiveSessions:
             self.children[sid]=self.launcher(args,cwd=ROOT,stdin=subprocess.DEVNULL,stdout=log,stderr=log,
                 creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
 
-    def start(self,key,direction='SELL_ENTROPY',*,rules=None):
+    def start(self,key,direction='SELL_ENTROPY',*,rules=None,draft_version=None):
         policy=policy_from_rules(rules) if rules is not None else policy_for(direction)
         if not isinstance(key,str) or not 1<=len(key)<=128:raise ValueError('invalid idempotency key')
         with self.lock:
@@ -131,6 +166,10 @@ class LiveSessions:
             if previous:
                 if self._row(previous['id'])['policy']!=policy:raise SessionConflict('idempotency key reused with different direction or parameters')
                 return self.report(previous['id'])
+            if draft_version is not None:
+                draft=self.draft()
+                if type(draft_version) is not int or draft_version<=0 or draft['version']!=draft_version or draft['policy']!=policy:
+                    raise SessionConflict('save the current real parameters before starting; draft changed or not saved')
             snapshot=self.snapshot()
             if snapshot['active']:raise SessionConflict('existing real session requires recovery; no new entry')
             if not snapshot['readiness']['ready']:raise SessionConflict('real entry gates closed: '+','.join(snapshot['readiness']['blockers']))

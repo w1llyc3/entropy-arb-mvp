@@ -153,3 +153,19 @@ The pinned worker accepts --policy-file only for policy.json inside its isolated
 state directory and requires its --policy-hash. API rules are normalized before
 receipt creation. Restart recreates the approved policy file from the receipt;
 changed journal/ledger policies are rejected, never used to reset entry budgets.
+
+
+## Real draft save is separate from execution
+
+The dashboard opens in REAL_AUTO view without starting a worker. PAPER and
+observation remain explicit modes; their controls and reports are hidden in the
+real view. `POST /api/live/draft` accepts key/rules/version and persists a real
+parameter draft to SQLite even when deployment gates are closed. This endpoint
+does not evaluate credentials/readiness, create a trading intent or launch a
+worker. Reload restores the saved draft. Writes are versioned/idempotent and
+reject stale windows and modifications during a running real session.
+
+Saving and starting are distinct buttons. The page requires its preview to match
+the saved policy hash and submits draft_version on real startup; the backend
+checks that the saved version and policy still match before allocating a budget.
+Saving does not opt in, change env, pass evidence gates, or authorize real orders.

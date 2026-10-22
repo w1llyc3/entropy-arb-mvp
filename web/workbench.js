@@ -7,6 +7,8 @@ let active = null, busy = false, market = null, report = null, assets = [], mark
 let pending = null;
 let liveData=null,liveBusy=false,liveKey=null,liveKeyDirection=null;
 let livePreview=null,previewRequest=0,previousMode='OBSERVATION',paperDraft=null,realDraft=null;
+let draftPending=null;
+const savedLive=()=>!!liveData?.draft?.policy_hash && liveData.draft.policy_hash===livePreview?.policy_hash;
 const numericFields=['entry_bps','exit_bps','order_usd','max_inventory_usd','max_unhedged_usd','duration_minutes','fee_entropy_bps','fee_lighter_bps','slippage_bps','funding_buffer_bps','max_loss_usd'];
 function formRules(){const r={symbol:selectedSymbol(),run_mode:el('run_mode').value,strategy:el('strategy').value,direction:el('direction').value};for(const k of numericFields)r[k]=Number(el(k).value);return r;}
 function fillRules(r){for(const k of [...numericFields,'direction','strategy'])if(r[k]!=null)el(k).value=String(r[k]);}
@@ -27,14 +29,18 @@ function controls() {
   const state = active?.state;
   const allowed = {start:["DRAFT"],pause:["OBSERVING"],resume:["PAUSED","RECOVERY_REQUIRED"],end:["DRAFT","OBSERVING","PAUSED","RECOVERY_REQUIRED","DRAINING"],"reconcile-paper":["OBSERVING","PAUSED","RECOVERY_REQUIRED","DRAINING"]};
   document.querySelectorAll("[data-action]").forEach(b => b.disabled = busy || realMode() || !!liveData?.active || (active && sessionSymbol(active) !== selectedSymbol()) || (b.dataset.action === "reconcile-paper" && active?.mode !== "PAPER_SIMULATION") || !allowed[b.dataset.action].includes(state));
-  el("create").disabled = busy || realMode() || !!liveData?.active || !!active || !assets.length;
+  el('create').textContent=realMode()?'保存实盘参数':'保存 Session';
+  el("create").disabled = busy || liveBusy || !!liveData?.active || !assets.length || (realMode()?(!livePreview || selectedSymbol()!=='SNDK'):!!active);
+  el('live-panel').hidden=!realMode() && !liveData?.active;
+  for(const id of ['paper-controls','paper-panel','paper-distribution-panel','paper-attribution-panel','paper-events-panel','paper-report-panel'])el(id).hidden=realMode();
   for(const name of ['strategy','direction',...numericFields]) el(name).disabled=liveBusy || (realMode() && !!liveData?.active);
   if(realMode() && liveData?.active)fillRules(policyRules(liveData.active.policy));
   for(const name of ['order_usd','max_inventory_usd','max_unhedged_usd'])el(name).max=realMode()?'11':'25';
   el('slippage_bps').max=realMode()?'5':'1000';el('max_loss_usd').max=realMode()?'11':'25';
   const direction=realMode() && liveData?.active ? liveData.active.policy.direction : el('direction').value;
   el('live-direction').textContent=`${liveData?.active?'本轮已冻结':'待启动方向'}：${direction==='BUY_ENTROPY'?'买 Entropy / 卖 Lighter':'卖 Entropy / 买 Lighter'}。实盘按校验通过的整组参数执行，启动后冻结。`;
-  el('live-start').disabled=liveBusy || !realMode() || !livePreview || selectedSymbol()!=='SNDK' || !!active || !!liveData?.active || !liveData?.readiness?.ready;
+  el('live-start').disabled=liveBusy || !realMode() || !savedLive() || selectedSymbol()!=='SNDK' || !!active || !!liveData?.active || !liveData?.readiness?.ready;
+  el('live-draft-status').textContent=liveData?.active?'实盘 Session 已启动，参数已冻结':savedLive()?`实盘参数已保存 · v${liveData.draft.version} · ${fmt(liveData.draft.updated)}；保存不等于启动下单。`:liveData?.draft?.version?'表单与已保存参数不同，请保存本次修改。':'实盘参数尚未保存；请点击左侧「保存实盘参数」。';
   el('live-stop').disabled=liveBusy || !liveData?.active;
   el('live-resume').disabled=liveBusy || !liveData?.active || liveData.active.worker_running || !liveData.active.cycle;
 }
@@ -98,7 +104,7 @@ async function command(path, payload) {
   finally { busy=false;controls(); }
 }
 el("rules-form").addEventListener("submit",event => {
-  event.preventDefault();if(realMode())return;const rules=formRules();
+  event.preventDefault();if(realMode()){saveLiveDraft();return;}const rules=formRules();
   command("/api/sessions",{rules});
 });
 document.querySelectorAll("[data-action]").forEach(button => button.addEventListener("click",() => {
@@ -184,9 +190,9 @@ async function loadLive() {
     const current=liveData.active || liveData.sessions[0];
     const names={LIVE_ENV_NOT_CONFIGURED:'后台尚未配置实盘服务',PINNED_RUNTIME_MISSING:'缺少固定版本执行环境',DEPLOYMENT_OPT_IN_REQUIRED:'实盘部署开关未授权',REVIEWED_COMMIT_MISMATCH:'代码版本待审核',EXECUTION_CHECKOUT_NOT_CLEAN:'执行目录有未提交文件',SOURCE_SOAK_RESUME_OR_ACCOUNT_EVIDENCE_REQUIRED:'当前代码的长稳 / Windows 恢复 / 账户核验未通过',PUBLIC_CONFIGURATION_UNAVAILABLE:'公开账户配置不可用'};
     el('live-readiness').textContent=liveData.readiness.ready ? '开仓门槛已通过，尚需点击启动本轮；发送前仍重新核验。' : '开仓已阻断：'+liveData.readiness.blockers.map(k=>names[k]||k).join('；');
-    el('mode-badge').textContent=liveData.active ? '真实 Session · '+liveData.active.state : '观察 / 模拟 · 实盘未运行';
+    el('mode-badge').textContent=liveData.active ? '真实 Session · '+liveData.active.state : realMode()?'实盘单轮 · 尚未启动':'观察 / 模拟 · 实盘未运行';
     if(realMode() && liveData.active)fillRules(policyRules(liveData.active.policy));
-    el('live-status').textContent=current ? `SNDK · ${current.policy.direction==='BUY_ENTROPY'?'买 Entropy / 卖 Lighter':'卖 Entropy / 买 Lighter'} · ${current.state} · ${current.id.slice(0,10)} · 后台${current.worker_running?'运行中':'未运行 / 状态需核验'}${current.stop_requested?' · 已请求停止开仓与收尾':''}` : '实盘未启动；左侧参数可编辑，启动后整组冻结。';
+    el('live-status').textContent=current ? `SNDK · ${current.policy.direction==='BUY_ENTROPY'?'买 Entropy / 卖 Lighter':'卖 Entropy / 买 Lighter'} · ${current.state} · ${current.id.slice(0,10)} · 后台${current.worker_running?'运行中':'未运行 / 状态需核验'}${current.stop_requested?' · 已请求停止开仓与收尾':''}` : '工作台后端在线；真实执行进程未启动。左侧保存参数不会开启真实下单。';
     if(liveData.active)renderLivePolicy(liveData.active.policy,true);
     const observation=current?.cycle?.observation;
     const fresh=observation && Date.now()/1000-observation.observed_at<=15 && Date.now()/1000>=observation.observed_at;
@@ -210,13 +216,13 @@ async function loadLive() {
 }
 async function liveCommand(action) {
   if(liveBusy)return;
-  if(action==='start' && (!realMode() || !livePreview || selectedSymbol()!=='SNDK' || active || liveData?.active || !liveData?.readiness.ready))return;
+  if(action==='start' && (!realMode() || !savedLive() || selectedSymbol()!=='SNDK' || active || liveData?.active || !liveData?.readiness.ready))return;
   const current=liveData?.active;if(action!=='start' && !current)return;
   liveBusy=true;controls();el('error').textContent='';
   const rules=formRules(),signature=JSON.stringify(rules);
   if(action==='start' && (!liveKey || liveKeyDirection!==signature)){liveKey=crypto.randomUUID();liveKeyDirection=signature;}
   try {
-    await api(action==='start'?'/api/live/start':`/api/live/${current.id}/${action}`,action==='start'?{key:liveKey,rules}:{});
+    await api(action==='start'?'/api/live/start':`/api/live/${current.id}/${action}`,action==='start'?{key:liveKey,rules,draft_version:liveData.draft.version}:{});
     if(action==='start')liveKey=null;
   } catch(error){el('error').textContent=error.message;}
   finally {await loadLive();liveBusy=false;controls();}
@@ -229,6 +235,17 @@ el('live-start').addEventListener('click',()=>liveCommand('start'));
 el('live-stop').addEventListener('click',()=>liveCommand('stop'));
 el('live-resume').addEventListener('click',()=>liveCommand('resume'));
 el('live-download').addEventListener('click',()=>{const s=liveData?.active||liveData?.sessions[0];if(s)downloadLive(s.id);});
+async function saveLiveDraft(){
+  if(liveBusy || !livePreview || liveData?.active)return;
+  const rules=formRules(),signature=JSON.stringify(rules);
+  if(!draftPending || draftPending.signature!==signature)draftPending={signature,key:crypto.randomUUID(),version:liveData?.draft?.version||0};
+  liveBusy=true;controls();el('error').textContent='';
+  try{
+    const result=await api('/api/live/draft',{key:draftPending.key,rules,version:draftPending.version});
+    if(liveData)liveData.draft=result;draftPending=null;
+  }catch(error){el('error').textContent=error.message;}
+  finally{await loadLive();liveBusy=false;controls();}
+}
 function renderLivePolicy(p,frozen=false){el('live-policy').textContent=`${frozen?'本轮实际参数（已冻结）':'后台校验后的待启动参数'}：净开仓 ≥${p.entry_net_bps} bps；退出剩余价差 ≤${p.exit_residual_bps} bps；成本预留 ${p.cost_buffer_bps} bps；每腿 $${p.order_usd}；库存 $${p.max_inventory_usd} / 腿；未对冲上限 $${p.max_unhedged_usd}；时长 ${p.entry_wait_seconds/60} 分钟；亏损 $${p.max_loss_usd} 触发减仓；每腿限价滑点 ${p.slippage_bps} bps。`;
 }
 async function previewLive(){
@@ -242,7 +259,7 @@ async function previewLive(){
 function modeChanged(){
   if(realMode()){
     if(previousMode!=='REAL_AUTO')paperDraft=formRules();
-    if(!liveData?.active)fillRules(realDraft || {...policyRules(liveData?.policy || {direction:'BUY_ENTROPY',entry_net_bps:'4',exit_residual_bps:'2',order_usd:'11',max_inventory_usd:'11',max_unhedged_usd:'11',entry_wait_seconds:3600,max_loss_usd:'.25',slippage_bps:'1'}),direction:el('direction').value});
+    if(!liveData?.active)fillRules(realDraft || (liveData?.draft?.policy?policyRules(liveData.draft.policy):{...policyRules(liveData?.policy || {direction:'BUY_ENTROPY',entry_net_bps:'4',exit_residual_bps:'2',order_usd:'11',max_inventory_usd:'11',max_unhedged_usd:'11',entry_wait_seconds:3600,max_loss_usd:'.25',slippage_bps:'1'}),direction:el('direction').value}));
   }else if(previousMode==='REAL_AUTO'){realDraft=formRules();if(paperDraft)fillRules(paperDraft);}
   previousMode=el('run_mode').value;previewLive();controls();updateAsset();
 }
@@ -255,7 +272,7 @@ el("symbol").addEventListener("change",() => {
   el("report-note").textContent="请选择本资产的历史 Session 查看报告。切换资产不会改变已保存 Session 的标的。";
   el("basis-summary").textContent="正在读取所选资产…";el("chart-title").textContent=selectedSymbol()+" · 加载中";
   for(const venue of ["entropy","lighter"]) el("inventory-"+venue).textContent="正在查询所选资产，仓位待核验…";
-  refresh().catch(() => {});loadMarket();loadInventory();
+  refresh().catch(() => {});loadMarket();loadInventory();if(realMode())previewLive();
 });
 el("zone").addEventListener("change",() => {draw();loadMarket();loadInventory();refresh().catch(() => {});});
 window.addEventListener("resize",draw);

@@ -172,13 +172,13 @@ def create_app(*, state_dir=None, data_root=None, public_accounts=None, paper_fe
 
     @app.post('/api/live/start')
     def live_start(body: dict = Body(...)):
-        if 'key' not in body or set(body)-{'key','direction','rules'} or ('rules' in body and 'direction' in body):raise HTTPException(400,'startup key and real rules required; no arbitrary execution arguments')
+        if 'key' not in body or set(body)-{'key','direction','rules','draft_version'} or ('rules' in body and 'direction' in body):raise HTTPException(400,'startup key and real rules required; no arbitrary execution arguments')
         if 'rules' in body and not isinstance(body['rules'],dict):raise HTTPException(400,'real rules must be an object')
         if body.get('direction','SELL_ENTROPY') not in ('BUY_ENTROPY','SELL_ENTROPY'):raise HTTPException(400,'invalid real direction')
         try:
             with app.state.store.lock:
                 if app.state.store.snapshot()['active']:raise SessionConflict('end the observation/PAPER session before starting real execution')
-                return app.state.live.start(body['key'],body.get('direction','SELL_ENTROPY'),rules=body.get('rules'))
+                return app.state.live.start(body['key'],body.get('direction','SELL_ENTROPY'),rules=body.get('rules'),draft_version=body.get('draft_version'))
         except SessionConflict as exc:raise HTTPException(409,str(exc)) from None
         except RecoveryRequired as exc:raise HTTPException(400,str(exc)) from None
         except ValueError:raise HTTPException(400,'invalid command') from None
@@ -191,6 +191,14 @@ def create_app(*, state_dir=None, data_root=None, public_accounts=None, paper_fe
             policy=policy_from_rules(body['rules'])
             return dict(policy=policy,policy_hash=policy_hash(policy),real_orders_sent=0)
         except RecoveryRequired as exc:raise HTTPException(400,str(exc)) from None
+
+    @app.post('/api/live/draft')
+    def live_save_draft(body: dict = Body(...)):
+        if set(body)!={'key','rules','version'}:raise HTTPException(400,'draft key, rules and version required')
+        try:return app.state.live.save_draft(body['key'],body['rules'],body['version'])
+        except SessionConflict as exc:raise HTTPException(409,str(exc)) from None
+        except RecoveryRequired as exc:raise HTTPException(400,str(exc)) from None
+        except (ValueError,TypeError):raise HTTPException(400,'invalid real draft command') from None
 
     @app.post('/api/live/{sid}/{action}')
     def live_transition(sid: str,action: str,body: dict = Body(...)):
