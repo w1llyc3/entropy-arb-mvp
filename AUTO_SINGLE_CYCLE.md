@@ -1,8 +1,9 @@
 # SNDK bounded automatic execution
 
-This isolated CLI connects strategy decisions to the existing real Hyperliquid /
-Lighter adapters. It does not change the record-only collector or the PAPER web
-dashboard. No per-order UI confirmation is required after session authorization.
+This isolated worker connects strategy decisions to the existing real Hyperliquid /
+Lighter adapters. The 8770 dashboard controls it through a dedicated real-mode
+API, with separate evidence and state from PAPER. The 8766 collector is unchanged.
+No per-order UI confirmation is required after session authorization.
 Code availability is not deployment approval or evidence of real fills.
 
 ## Current implemented scope
@@ -88,5 +89,32 @@ read-only quantity/fee projection and borrowed account ownership.
 
 This change does not claim real order timing, real fills, full financial
 settlement, 24-hour stability of this candidate, actual Windows recovery, or
-production readiness. The existing dashboard still runs RECORD_ONLY / PAPER;
-binding its controls to real automatic sessions is a separate integration.
+production readiness.
+
+## 8770 real-mode integration
+
+The workbench now exposes `GET /api/live`, `POST /api/live/start`,
+`POST /api/live/{id}/stop`, `POST /api/live/{id}/resume`, and
+`GET /api/live/{id}/report`. The existing loopback / same-origin middleware also
+protects these commands. Start accepts only an idempotency key: clients cannot
+override symbol, direction, limits, env path, executable or worker arguments.
+
+Choose SNDK and REAL_AUTO, then click the explicit real-session startup button.
+The current single-cycle policy is displayed separately; editable PAPER parameters
+do not affect it. Active PAPER/observation sessions and real sessions cannot be
+created concurrently. API status, page load and dashboard restart never authorize
+or launch a real session. Failed/uncertain launch receipts are retained and block
+allocating a new budget. A repeat key returns the same session.
+
+The web process reads public env fields for the deployment readiness display;
+transaction signing is confined to the pinned-runtime worker. The worker runs as
+a separate hidden process and survives page closure or dashboard restart. No
+collector control endpoint is used. Workbench startup selects the worker env path
+through `--live-env-file` (default `../.env`); this does not alter that file or its
+deployment switches. `create_app()` without a configured env leaves live disabled.
+
+The real panel and downloadable JSON show persisted controller observations,
+actual cumulative order quantities, confirmed financial fills, known fees and
+audit events. Snapshots include observation time and stale labels. UNKNOWN and
+incomplete financial data do not become zero fills or zero P&L. DONE proves flat
+quantity at the recorded observation, not final funding/financial settlement.

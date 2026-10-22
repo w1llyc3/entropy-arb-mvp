@@ -82,6 +82,10 @@ class SingleCycle:
             raise RecoveryRequired('session policy changed')
         if s["state"] in ("DONE","EXPIRED"):return s
         view=await self.backend.inspect()
+        s['observation']={k:view.get(k) for k in ('positions','positions_match','quotes_valid',
+            'fees_complete','pnl_before_funding','evidence_errors')}
+        s['observation']['observed_at']=self.now()
+        self.journal.save(s,'EXCHANGE_OBSERVATION')
         operations=view["operations"]
         # Entry budget is committed before intent creation. Existing operations
         # with an unused budget belong to another session, never adopt them.

@@ -19,11 +19,12 @@ from entropy_arb.paper_session import PaperSession
 from entropy_arb.session_books import SessionBooks
 from entropy_arb.continuity import ClockContinuity
 from web.research_basis import build_research_basis, catalog
+from web.live_sessions import LiveSessions
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def create_app(*, state_dir=None, data_root=None, public_accounts=None, paper_feed=None):
+def create_app(*, state_dir=None, data_root=None, public_accounts=None, paper_feed=None,live_env_file=None,live_factory=LiveSessions):
     state_dir = Path(state_dir or ROOT / ".web" / "session-workbench").resolve()
     data_root = Path(data_root or ROOT).resolve()
     if state_dir == data_root / ".web" or state_dir == ROOT / ".web" / "manual-live-test":
@@ -40,10 +41,13 @@ def create_app(*, state_dir=None, data_root=None, public_accounts=None, paper_fe
         timer = None
         account_timer = None
         http = None
+        live = None
         try:
             store = SessionStore(state_dir / "sessions.sqlite")
             app.state.store = store
             app.state.paper=PaperSession(store)
+            live=live_factory(state_dir/'real-execution',live_env_file)
+            app.state.live=live
             store.recover()
             http = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=7), trust_env=True)
             async def expire_sessions():
@@ -97,6 +101,7 @@ def create_app(*, state_dir=None, data_root=None, public_accounts=None, paper_fe
                 await http.close()
             if store:
                 store.close()
+            if live:live.close()
             owner.close()
 
     app = FastAPI(title="Entropy session workbench · observation milestone", lifespan=lifespan,
@@ -159,14 +164,46 @@ def create_app(*, state_dir=None, data_root=None, public_accounts=None, paper_fe
             raise HTTPException(400, "unknown research asset") from None
         return inventory.snapshot(symbol)
 
+    @app.get('/api/live')
+    def live_status():
+        return app.state.live.snapshot()
+
+    @app.post('/api/live/start')
+    def live_start(body: dict = Body(...)):
+        if set(body)!={'key'}:raise HTTPException(400,'only a startup idempotency key is accepted; real SNDK policy is fixed')
+        try:
+            with app.state.store.lock:
+                if app.state.store.snapshot()['active']:raise SessionConflict('end the observation/PAPER session before starting real execution')
+                return app.state.live.start(body['key'])
+        except SessionConflict as exc:raise HTTPException(409,str(exc)) from None
+        except ValueError:raise HTTPException(400,'invalid command') from None
+        except Exception:raise HTTPException(409,'real worker launch blocked; inspect retained session status') from None
+
+    @app.post('/api/live/{sid}/{action}')
+    def live_transition(sid: str,action: str,body: dict = Body(...)):
+        if action not in ('stop','resume'):raise HTTPException(404,'unknown real action')
+        if body:raise HTTPException(400,'real lifecycle commands take no order parameters')
+        try:return getattr(app.state.live,action)(sid)
+        except KeyError:raise HTTPException(404,'unknown real session') from None
+        except SessionConflict as exc:raise HTTPException(409,str(exc)) from None
+        except Exception:raise HTTPException(409,'real recovery command blocked; state retained') from None
+
+    @app.get('/api/live/{sid}/report')
+    def live_report(sid: str):
+        try:return app.state.live.report(sid)
+        except KeyError:raise HTTPException(404,'unknown real session') from None
+
     @app.post("/api/sessions")
     def create(body: dict = Body(...)):
         if set(body) - {"key", "rules"}:
             raise HTTPException(400, "unknown command fields")
-        return command("create", body)
+        with app.state.store.lock:
+            return command("create", body)
 
     def command(action, body, sid=None):
         try:
+            if action=='create' and app.state.live.snapshot()['active']:
+                raise SessionConflict('real execution session active; do not mix PAPER controls')
             app.state.store.expire()
             if sid:
                 current=app.state.store._session(sid)
@@ -210,6 +247,8 @@ def main(argv=None):
                         help="existing recorder repository; historical CSV read access only")
     parser.add_argument("--public-env-file", type=Path,
                         help="explicit file: select only public account identifiers; no keys or signing")
+    parser.add_argument('--live-env-file',type=Path,default=ROOT.parent/'.env',
+                        help='worker configuration path; web process selects public fields only; no automatic start')
     args = parser.parse_args(argv)
     if not 1 <= args.port <= 65535:
         parser.error("invalid port")
@@ -220,7 +259,7 @@ def main(argv=None):
     except Exception:
         parser.error("public account configuration unavailable or invalid; values are not displayed")
     import uvicorn
-    uvicorn.run(create_app(state_dir=args.state_dir, data_root=args.data_root, public_accounts=accounts),
+    uvicorn.run(create_app(state_dir=args.state_dir, data_root=args.data_root, public_accounts=accounts,live_env_file=args.live_env_file),
                 host="127.0.0.1", port=args.port)
 
 

@@ -24,20 +24,24 @@ function inventory(symbol) {
 async function setup() {
   const elements=new Map();
   const el=id=>{if(!elements.has(id))elements.set(id,new Element(id));return elements.get(id);};
-  el('zone').value='Asia/Shanghai';el('symbol').value='SNDK';
+  el('zone').value='Asia/Shanghai';el('symbol').value='SNDK';el('run_mode').value='OBSERVATION';
   const buttons=['start','pause','resume','end','reconcile-paper'].map(action=>{const b=new Element();b.dataset.action=action;return b;});
   const fixture={active:null,sessions:[],events:[]};
+  const live={active:null,sessions:[],readiness:{ready:false,blockers:['LIVE_ENV_NOT_CONFIGURED']}};
+  const requests=[];
   const overrides=new Map();
   const context=vm.createContext({
     document:{getElementById:el,createElement:()=>new Element(),querySelectorAll:()=>buttons},
     window:{devicePixelRatio:1,addEventListener(){}},
     setTimeout(){},setInterval(){},crypto:{randomUUID:()=> 'offline-command-key'},
     ChartTime:{format:ts=>String(ts)},
-    fetch:async url=>{
+    fetch:async (url,options)=>{
+      requests.push({url,body:options?.body ? JSON.parse(options.body) : null});
       let value;
       if(overrides.has(url)) value=await overrides.get(url)();
       else if(url==='/api/assets')value={assets:symbols.map(symbol=>({symbol,label:symbol,state:'PAIRED'}))};
       else if(url==='/api/status')value=fixture;
+      else if(url==='/api/live')value=live;
       else if(url.startsWith('/api/basis?'))value=basis(new URL('http://test'+url).searchParams.get('symbol'));
       else if(url.startsWith('/api/inventory?'))value=inventory(new URL('http://test'+url).searchParams.get('symbol'));
       else throw Error('Unexpected endpoint '+url);
@@ -45,7 +49,7 @@ async function setup() {
     }
   });
   vm.runInContext(script,context);await tick();
-  return {el,buttons,fixture,overrides,context};
+  return {el,buttons,fixture,live,requests,overrides,context};
 }
 test('all ten choices loaded and delayed market response cannot overwrite new selection',async()=>{
   const {el,overrides}=await setup();
@@ -101,4 +105,41 @@ test('paper draining controls and virtual PnL remain distinct from real inventor
   assert.doesNotMatch(el('paper-inventory').textContent,/9/);
   assert.match(el('paper-pnl').textContent,/暂不结算/);
   assert.match(el('attribution').textContent,/不自动认领/);
+});
+
+test('real mode requires explicit startup, passing gates and SNDK selection',async()=>{
+  const {el,live,context,requests}=await setup();
+  assert.equal(el('live-start').disabled,true);
+  assert.ok(requests.every(r=>r.body===null));
+  live.readiness={ready:true,blockers:[]};await vm.runInContext('refresh()',context);
+  assert.equal(el('live-start').disabled,true); // Passing gates never authorize.
+  el('run_mode').value='REAL_AUTO';el('run_mode').fire('change');
+  assert.equal(el('live-start').disabled,false);
+  assert.equal(el('create').disabled,true);
+  assert.equal(el('order_usd').disabled,true); // Real policy is fixed, not PAPER inputs.
+  el('symbol').value='NBIS';el('symbol').fire('change');await tick();
+  assert.equal(el('live-start').disabled,true);
+});
+
+test('real startup posts one session authorization without paper order parameters',async()=>{
+  const {el,live,overrides,context,requests}=await setup();
+  live.readiness={ready:true,blockers:[]};
+  el('run_mode').value='REAL_AUTO';await vm.runInContext('refresh()',context);
+  overrides.set('/api/live/start',async()=>({id:'real-one'}));
+  await vm.runInContext('liveCommand("start")',context);
+  const writes=requests.filter(r=>r.body!==null);
+  assert.deepEqual(writes,[{url:'/api/live/start',body:{key:'offline-command-key'}}]);
+});
+
+test('real inventory and fees stay distinct, stale snapshot is labeled',async()=>{
+  const {el,live,context}=await setup();
+  live.active={id:'real-one',state:'MANAGING',created:1,worker_running:true,orders:[],fills:[],events:[],
+    cycle:{observation:{positions:{entropy:'-.01',lighter:'.01'},positions_match:true,evidence_errors:[],observed_at:1,pnl_before_funding:'0.002'}}};
+  live.sessions=[live.active];await vm.runInContext('refresh()',context);
+  assert.match(el('live-inventory').textContent,/-.01/);
+  assert.match(el('live-inventory').textContent,/已过期/);
+  assert.match(el('live-pnl').textContent,/非最终结算/);
+  assert.equal(el('live-start').disabled,true);
+  assert.equal(el('live-stop').disabled,false);
+  assert.equal(el('create').disabled,true);
 });
