@@ -196,6 +196,7 @@ async def run(args):
                 if continuity.observe():
                     controller.stop('CLOCK_OR_SCHEDULER_INTERRUPTION')
                     for b in feed.books.values():b.clear()
+                    journal.save(journal.load(),'CLOCK_INTERRUPTION_BOOKS_INVALIDATED')
                 if (state/'STOP').exists():controller.stop()
                 try:result=await controller.tick()
                 except Exception as exc:
