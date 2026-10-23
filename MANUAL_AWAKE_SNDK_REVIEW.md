@@ -29,11 +29,14 @@ min_quote=10；Lighter size_decimals=4、price_decimals=2、min_base=0.0035、mi
 并未核验该示例在Lighter临场报价下可成交。不得复用过期示例。
 
 一个开仓operation至多两条真实IOC限价腿；本次默认最多一次配对减仓。
-**残余小仓位是当前待核实项**：本地MarketRules对reduce-only虽豁免最低名义金额，
-仍要求qty≥min_base；Lighter当前min_base=0.0035。若IOC部分成交小于该数量，
-现有CLI会阻断该减仓。首次真实发送前，必须确认交易所支持的全仓/残余减仓
-方式并形成可执行的人工预案；不能未经核实删除最小数量校验，也不能补仓凑量。
-本轮公开文档查询未得到可核验的该例外契约，因此不声称这个缺口已修复。
+**残余小仓位代码路径已修正，真实接受行为待本次测试确认**：
+Lighter官方 https://apidocs.lighter.xyz/docs/core-concepts 的 Integer prices and sizes
+明确最低base/quote适用于maker订单。当前adapter固定发送IOC，现仅对Lighter
+reduce-only IOC豁免min_base；保留开仓最低数量、精度、真实仓位方向和数量上限。
+不向上凑量，不补仓；按已确认本次库存的精确数量prepare-close，再显式批准send。
+新增测试覆盖0.0001/0.001/0.0034两方向、IOC wire、错方向、超量和off-grid。
+文档和模拟测试不是交易所实盘接受证据；若真实拒单/UNKNOWN，保留原ID查证，
+禁止重复发送、替换ID或自动新增开仓，转人工核对交易所仓位与错误终态。
 如剩余部分成交导致无法全平，停止开仓、按原ID和真实归属仓位查证，
 列出残余数量与下一笔reduce-only方案另行确认。代码生命周期最多四次
 显式退出的硬限额不是一次性批准四次补单。不得删除或更换账本重置预算。
@@ -84,6 +87,6 @@ min_quote=10；Lighter size_decimals=4、price_decimals=2、min_base=0.0035、mi
 
 本轮代码测试、只读结果、长稳进度与候选指纹保存到本地review包；
 尚未完成的长稳明确标RUNNING，不能称ready。通过后才能请求具体实盘授权。
-即使长稳通过，上述残余数量退出预案与临场签名者授权仍须确认；
+即使长稳通过，上述残余数量退出的真实行为与临场签名者授权仍须确认；
 因此本方案是可review的计划，不是已经能发送的放行通知。
 本轮不修改env实盘开关、不下单、不主动休眠、不停止现有行情采集。

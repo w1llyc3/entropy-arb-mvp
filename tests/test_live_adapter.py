@@ -79,6 +79,47 @@ def test_dust_reduce_avoids_open_min_notional_but_keeps_base_grid():
     rules().validate(OrderIntent(CLIENT,D('.004'),D('1600'),False,True))
 
 
+@pytest.mark.parametrize('qty',['.0001','.001','.0034'])
+@pytest.mark.parametrize('is_buy',[True,False])
+def test_lighter_exact_residual_uses_reduce_only_ioc(ledger,qty,is_buy):
+    calls=[]
+    class Signer:
+        async def create_order(self,**kwargs): calls.append(kwargs)
+    venue=adapter(ledger,signer=Signer())
+    report=asyncio.run(venue.submit(OrderIntent(CLIENT,D(qty),D('1600'),is_buy,True)))
+    assert report.state==OrderState.UNKNOWN  # Sending never proves a close.
+    assert len(calls)==1
+    assert calls[0]['base_amount']==int(D(qty)*10000)
+    assert calls[0]['reduce_only'] is True
+    assert calls[0]['time_in_force']==0 and calls[0]['order_expiry']==0
+    with pytest.raises(BeforeSubmitError):
+        rules().validate(OrderIntent(CLIENT,D(qty),D('1600'),is_buy,False))
+
+
+def test_residual_exception_retains_grid_and_other_venue_minimum():
+    with pytest.raises(BeforeSubmitError):
+        rules().validate(OrderIntent(CLIENT,D('.00001'),D('1600'),False,True))
+    with pytest.raises(BeforeSubmitError):
+        rules('entropy').validate(OrderIntent(CLIENT,D('.0001'),D('1600'),False,True))
+
+
+@pytest.mark.parametrize('is_buy',[True,False])
+def test_residual_exit_requires_real_position_and_cannot_round_up(is_buy):
+    import time
+    from entropy_arb.live_check import check_specs
+    from entropy_arb.account_state import AccountSnapshot
+    qty=D('.0001'); px=D('1600')
+    signed=-qty if is_buy else qty
+    snapshot=AccountSnapshot('lighter','7',signed,D('100'),time.time(),True,())
+    books={'lighter':([(px,D(1))],[(px,D(1))])}
+    def check(size,side):
+        check_specs([LegSpec('lighter','7',size,px,side,True)],
+                    {'lighter':snapshot},books,{'lighter':rules()})
+    check(qty,is_buy)
+    with pytest.raises(RecoveryRequired): check(D('.0035'),is_buy)
+    with pytest.raises(RecoveryRequired): check(qty,not is_buy)
+
+
 def test_lighter_partial_cancel_and_exact_fill_identity(ledger):
     async def run():
         venue=adapter(ledger)

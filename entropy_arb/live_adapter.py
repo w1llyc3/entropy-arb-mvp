@@ -62,7 +62,13 @@ class MarketRules:
         if self.venue=='entropy' and intent.limit_px!=intent.limit_px.to_integral_value():
             if len(intent.limit_px.normalize().as_tuple().digits)>5:
                 raise BeforeSubmitError('HL price exceeds significant digits')
-        if intent.qty<self.min_base or (not intent.reduce_only and intent.qty*intent.limit_px<self.min_quote):
+        # Lighter core-concepts: minima apply to maker orders. This adapter
+        # submits only IOC (time_in_force=0); allow exact residual reductions,
+        # retaining conservative minima for all entries. This is NOT permission
+        # to round up inventory or assume a transport acknowledgement is a fill.
+        # https://apidocs.lighter.xyz/docs/core-concepts#integer-prices-and-sizes
+        residual_ioc=self.venue=='lighter' and intent.reduce_only
+        if (intent.qty<self.min_base and not residual_ioc) or (not intent.reduce_only and intent.qty*intent.limit_px<self.min_quote):
             raise BeforeSubmitError('below exchange minimum')
         if self.venue=='lighter' and (intent.limit_px.scaleb(self.price_decimals)>2**32-1
                                       or intent.qty.scaleb(self.size_decimals)>2**63-1):

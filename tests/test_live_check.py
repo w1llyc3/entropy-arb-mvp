@@ -255,20 +255,23 @@ def test_disabled_live_gate_does_not_construct_signers(runtime,monkeypatch):
     assert state['sends']==0
 
 
-def test_partial_exit_can_only_reduce_verified_remaining_position(runtime):
+@pytest.mark.parametrize('fraction,remaining_qty',[('.5','.005'),('.99','.0001')])
+def test_partial_exit_can_only_reduce_verified_remaining_position(runtime,fraction,remaining_qty):
     state,args,_=runtime
     async def workflow():
         plan=await run(args('prepare',key='entry',qty='.01',buy='entropy',price_entropy='1600',price_lighter='1599'))
         await run(args('send',operation=plan['operation']['id']))
         close=await run(args('prepare-close',key='exit1',price_entropy='1599.9',price_lighter='1599.1'))
-        state['next_exit_fraction']=D('.5')
+        state['next_exit_fraction']=D(fraction)
         await run(args('send',operation=close['operation']['id']))
-        assert state['e']==0 and state['h']==D('-.005')
+        assert state['e']==0 and state['h']==-D(remaining_qty)
         remaining=await run(args('prepare-close',key='exit2',price_entropy='1599.9',price_lighter='1599.1'))
         assert len(remaining['operation']['legs'])==1
-        assert D(remaining['operation']['legs'][0]['qty'])==D('.005')
+        assert D(remaining['operation']['legs'][0]['qty'])==D(remaining_qty)
         await run(args('send',operation=remaining['operation']['id']))
         assert state['e']==state['h']==0 and state['sends']==5
+        await run(args('send',operation=remaining['operation']['id']))
+        assert state['sends']==5  # A completed tiny close cannot submit twice.
     asyncio.run(workflow())
 
 
