@@ -7,6 +7,7 @@
 
 # runtime output / 运行时输出
 logs/
+exports/
 *.log
 .web/
 *.sqlite

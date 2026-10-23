@@ -126,3 +126,28 @@ def test_windows_checkout_line_endings_do_not_change_functional_candidate(tmp_pa
     assert candidate_digest(tmp_path)==digest
     file.write_bytes(b'raise RuntimeError\r\n')
     assert candidate_digest(tmp_path)!=digest
+
+
+def test_awake_only_waives_sleep_but_does_not_claim_sleep_verified(tmp_path,monkeypatch):
+    root,paths,now=artifacts(tmp_path,monkeypatch)
+    paths['resume']=str(root/'absent.json')
+    assert not evaluate(root,paths,now=now)['manual_entry_evidence_ready']
+    result=evaluate(root,paths,now=now,manual_awake_only=True)
+    assert result['manual_entry_evidence_ready'] and not result['real_windows_resume_verified']
+    assert result['test_mode']=='MANUAL_AWAKE_ONLY' and not result['automatic_live_enabled']
+    assert set(result['waived_checks'])=={'resume_current_source','real_windows_resume'}
+
+
+@pytest.mark.parametrize('fault',['stale-read','wrong-account','short-soak','bad-ledger','wrong-source'])
+def test_awake_only_keeps_all_other_gates(tmp_path,monkeypatch,fault):
+    root,paths,now=artifacts(tmp_path,monkeypatch)
+    kwargs={}
+    if fault=='stale-read':now+=100
+    if fault=='wrong-account':kwargs['accounts']={'entropy':'other','lighter':'9'}
+    if fault in ('short-soak','bad-ledger','wrong-source'):
+        p=Path(paths['soak']);row=json.loads(p.read_text())
+        if fault=='short-soak':row['elapsed_sec']=1
+        if fault=='bad-ledger':row['ledger_sha256']='bad'
+        if fault=='wrong-source':row['candidate_sha256']='bad'
+        p.write_text(json.dumps(row))
+    assert not evaluate(root,paths,now=now,manual_awake_only=True,**kwargs)['manual_entry_evidence_ready']

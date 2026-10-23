@@ -196,6 +196,24 @@ def quantity_verified(ledger,leg):
                 and D(evidence['filled'])==D(leg['filled']) and 0<=time.time()-evidence['observed_at']<=30)
 
 
+def validate_awake_manual_scope(operation, *, automatic=False):
+    """Pure validation before transaction keys/signers are constructed."""
+    try:
+        legs=operation['legs']
+        valid=(not automatic and operation['intent']=='open' and len(legs)==2
+            and {l['venue'] for l in legs}=={'entropy','lighter'}
+            and all(not l['reduce_only'] for l in legs)
+            and all(bool(l['is_buy'])==(l['venue']=='lighter') for l in legs)
+            and all(D(l['qty']).is_finite() and D(l['limit_px']).is_finite()
+                    and D(l['qty'])>0 and D(l['limit_px'])>0
+                    and D(l['qty'])*D(l['limit_px'])<=D(11) for l in legs)
+            and D(legs[0]['qty'])==D(legs[1]['qty']))
+    except (KeyError,TypeError,ValueError,ArithmeticError):
+        valid=False
+    if not valid:
+        raise RecoveryRequired('awake-only scope: manual SNDK sell-entropy/buy-lighter pair, equal quantity, $11 per leg')
+
+
 async def run(args):
     if args.command=='config-check':
         return dict(mode='CONFIG_PRESENCE_ONLY',real_orders_sent=False,**inspect_operator_env(args.env_file))
@@ -254,6 +272,9 @@ async def run(args):
                     ledger.set_setting('auto-policy',auto_policy)
                 if operation['intent']=='open':
                     extra={}
+                    if getattr(args,'awake_only',False):
+                        validate_awake_manual_scope(operation,automatic=getattr(args,'_auto_scope',None) is not None)
+                        extra['manual_awake_only']=True
                     if getattr(args,'_auto_scope',None) is not None:
                         extra['readonly_path']=getattr(args,'_auto_readonly_path',None)
                     require_manual_entry_evidence(ROOT,accounts=accounts,**extra)
@@ -446,6 +467,7 @@ def main(argv=None):
         p.add_argument('--price-entropy',required=True); p.add_argument('--price-lighter',required=True)
         if name=='prepare': p.add_argument('--qty',required=True); p.add_argument('--buy',choices=['entropy','lighter'],required=True)
     p=sub.add_parser('send'); p.add_argument('--operation',required=True); p.add_argument('--ack',required=True)
+    p.add_argument('--awake-only',action='store_true',help='explicit manual SNDK sell-Entropy/buy-Lighter opening exception; $11/leg; sleep remains unverified')
     p=sub.add_parser('cancel'); p.add_argument('--leg',required=True); p.add_argument('--key',required=True); p.add_argument('--ack',required=True)
     args=parser.parse_args(argv)
     try:

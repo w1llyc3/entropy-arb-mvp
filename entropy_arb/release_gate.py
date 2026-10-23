@@ -49,7 +49,7 @@ def power_pair(events):
     return any(parse(w)-parse(s)>=15 for s in sleeps for w in wakes)
 
 
-def evaluate(root,paths,*,now=None,accounts=None):
+def evaluate(root,paths,*,now=None,accounts=None,manual_awake_only=False):
     now=time.time() if now is None else now
     digest=candidate_digest(root);checks={};data={}
     for kind in ('soak','resume','readonly'):
@@ -114,21 +114,26 @@ def evaluate(root,paths,*,now=None,accounts=None):
     checks['historical_execution_contract']=bool(history.get('sampled_cumulative_fills_verified') is True
         and history.get('history_stable_across_reads') is True and history.get('inactive_cursor_exhausted_twice') is True
         and history.get('exposed_active_order_coverage_verified') is True and history.get('active_orders')==0)
-    blockers=[name for name,passed in checks.items() if not passed]
+    # Explicitly scoped manual experiment only. Keep actual sleep results false;
+    # never turn a waiver into verified evidence or grant it to automatic callers.
+    waived=['resume_current_source','real_windows_resume'] if manual_awake_only else []
+    blockers=[name for name,passed in checks.items() if not passed and name not in waived]
     return dict(manual_entry_evidence_ready=not blockers,automatic_live_enabled=False,minimum_soak_seconds=SOAK_MIN_SECONDS,
                 checks=checks,blockers=blockers,candidate_sha256=digest,
+                test_mode='MANUAL_AWAKE_ONLY' if manual_awake_only else 'STANDARD',waived_checks=waived,
+                real_windows_resume_verified=checks['real_windows_resume'],
                 fees_verified=history.get('sampled_fee_fields_complete') is True,
                 settlement_verified=False,scope='one reviewed manual SNDK entry only; financial/settlement evidence may remain pending')
 
 
-def require_manual_entry_evidence(root,*,accounts,readonly_path=None):
+def require_manual_entry_evidence(root,*,accounts,readonly_path=None,manual_awake_only=False):
     from .storage import RecoveryRequired
     try:
         path=Path(root)/'.web/prelive-validation/release.json'
         envelope=json.loads(path.read_text(encoding='utf-8'))
         paths=dict(envelope['artifacts'])
         if readonly_path is not None:paths['readonly']=str(readonly_path)
-        result=evaluate(root,paths,accounts=accounts)
+        result=evaluate(root,paths,accounts=accounts,manual_awake_only=manual_awake_only)
     except Exception:
         raise RecoveryRequired('manual entry validation evidence missing or invalid') from None
     if not result['manual_entry_evidence_ready']:
