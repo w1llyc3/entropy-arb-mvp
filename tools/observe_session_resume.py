@@ -29,12 +29,20 @@ def power_events(start,end):
         "';EndTime=[datetime]'"+b+"';Id=42,107,1} -ErrorAction SilentlyContinue | "
         "Where-Object {$_.ProviderName -in @('Microsoft-Windows-Kernel-Power','Microsoft-Windows-Power-Troubleshooter')} | "
         "ForEach-Object {[pscustomobject]@{id=$_.Id;provider=$_.ProviderName;utc=$_.TimeCreated.ToUniversalTime().ToString('o')}} | ConvertTo-Json")
+    # PowerShell 7 may inject its module paths into this Python process.
+    # Windows PowerShell must discover its own compatible Diagnostics module.
+    child_env=dict(os.environ)
+    for key in list(child_env):
+        if key.lower()=='psmodulepath':del child_env[key]
     try:
         result=subprocess.run(['powershell.exe','-NoProfile','-NonInteractive','-Command',script],
-            capture_output=True,text=True,timeout=15,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+            capture_output=True,text=True,timeout=15,env=child_env,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+        if result.returncode and result.stderr.strip():
+            raise RuntimeError('Windows power-event query failed; check PowerShell module access and event-log permissions')
         rows=json.loads(result.stdout) if result.stdout.strip() else []
         return rows if isinstance(rows,list) else [rows]
-    except Exception:return []
+    except (subprocess.TimeoutExpired,ValueError) as exc:
+        raise RuntimeError('Windows power-event query timed out or returned invalid JSON') from exc
 
 
 def observed_sleep(rows):

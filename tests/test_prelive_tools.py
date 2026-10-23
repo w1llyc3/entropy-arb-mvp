@@ -39,3 +39,27 @@ def test_power_proof_requires_a_real_ordered_long_enough_pair():
         assert not observed_sleep([wake])
         assert not observed_sleep([sleep,dict(wake,utc='2026-10-17T00:00:02Z')])
     finally:sys.path.pop(0)
+
+
+def test_power_query_isolates_powershell_module_environment(monkeypatch):
+    import tools.observe_session_resume as observer
+    from types import SimpleNamespace
+    monkeypatch.setattr(observer, 'os', SimpleNamespace(name='nt', environ={'PSModulePath':'incompatible-pwsh7', 'SystemRoot':'C:/Windows'}))
+    calls=[]
+    def query(*args, **kwargs):
+        calls.append(kwargs)
+        return SimpleNamespace(returncode=0, stdout='{"id":42}', stderr='')
+    monkeypatch.setattr(observer.subprocess, 'run', query)
+    assert observer.power_events(0,20)==[{'id':42}]
+    assert 'PSModulePath' not in calls[0]['env']
+    assert calls[0]['env']['SystemRoot']=='C:/Windows'
+
+
+def test_power_query_failure_is_not_an_empty_event_list(monkeypatch):
+    import tools.observe_session_resume as observer
+    import pytest
+    from types import SimpleNamespace
+    monkeypatch.setattr(observer, 'os', SimpleNamespace(name='nt', environ={}))
+    monkeypatch.setattr(observer.subprocess, 'run', lambda *a,**k: SimpleNamespace(returncode=1,stdout='',stderr='module unavailable'))
+    with pytest.raises(RuntimeError, match='power-event query failed'):
+        observer.power_events(0,20)
