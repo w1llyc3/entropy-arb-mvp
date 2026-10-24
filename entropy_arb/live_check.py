@@ -43,6 +43,66 @@ async def markets(rest):
                     integer(b['supported_price_decimals']),decimal(b['min_base_amount']),decimal(b['min_quote_amount'])))
 
 
+async def entropy_available(rest,user,io_state):
+    """Conservative entry headroom, not exchange withdrawable or account equity.
+
+    Unified balances live in spot. Reserve USDC holds, all USDC DEX margin,
+    unrealized losses (never credit profits), and full open-order notionals.
+    Holds may overlap these reserves: intentional over-reservation, never netting.
+    https://hyperliquid.gitbook.io/hyperliquid-docs/trading/account-abstraction-modes
+    """
+    mode=await rest.info(dict(type='userAbstraction',user=user))
+    if mode=='disabled': return decimal(io_state['withdrawable'])
+    if mode!='unifiedAccount':
+        raise RecoveryRequired('unsupported HL account mode; no guessed collateral')
+    spot,catalog=await asyncio.gather(rest.info(dict(type='spotClearinghouseState',user=user)),
+                                     rest.info(dict(type='perpDexs')))
+    def nonnegative(value):
+        number=decimal(value)
+        if number<0: raise RecoveryRequired('negative collateral component')
+        return number
+    try:
+        if not isinstance(catalog,list) or not catalog or catalog[0] is not None:
+            raise ValueError('catalog')
+        names=['']+[entry['name'] for entry in catalog[1:]]
+        if 'io' not in names or len(set(names))!=len(names): raise ValueError('catalog')
+        balances=[b for b in spot['balances'] if integer(b['token'])==0]
+        if len(balances)!=1 or balances[0]['coin']!='USDC': raise ValueError('USDC identity')
+        total,hold=(nonnegative(balances[0][key]) for key in ('total','hold'))
+        async def dex_state(name):
+            meta,state,orders=await asyncio.gather(
+                rest.info(dict(type='meta',dex=name)),
+                rest.info(dict(type='clearinghouseState',user=user,dex=name)),
+                rest.info(dict(type='openOrders',user=user,dex=name)))
+            if integer(meta['collateralToken'])!=0:
+                if name=='io': raise ValueError('io collateral changed')
+                return D(0)
+            if not isinstance(orders,list) or not isinstance(state['assetPositions'],list): raise ValueError('coverage')
+            if not 0<=time.time()-integer(state['time'])/1000<=10: raise ValueError('stale')
+            margins=D(0); isolated=D(0); losses=D(0)
+            for row in state['assetPositions']:
+                position=row['position']; margin=nonnegative(position['marginUsed'])
+                margins+=margin
+                kind=position['leverage']['type']
+                if kind not in ('cross','isolated'): raise ValueError('margin type')
+                if kind=='isolated': isolated+=margin
+                losses+=max(-decimal(position['unrealizedPnl']),D(0))
+            reserve=max(nonnegative(state['marginSummary']['totalMarginUsed']),margins,
+                        nonnegative(state['crossMaintenanceMarginUsed'])+isolated)
+            # All outstanding orders, including reduce-only, are reserved without
+            # offsetting inventory. Never assume an order cannot consume margin.
+            for order in orders:
+                reserve+=nonnegative(order['sz'])*nonnegative(order['limitPx'])
+            return reserve+losses
+        reserves=await asyncio.gather(*(dex_state(name) for name in names))
+        after_mode,after_catalog=await asyncio.gather(rest.info(dict(type='userAbstraction',user=user)),
+                                                      rest.info(dict(type='perpDexs')))
+        if after_mode!=mode or after_catalog!=catalog: raise ValueError('domain changed')
+        return max(total-hold-sum(reserves,D(0)),D(0))
+    except (KeyError,TypeError,ValueError,ArithmeticError,EvidenceConflict):
+        raise RecoveryRequired('unified collateral coverage incomplete; no guessed funds') from None
+
+
 async def observe(rest,accounts,rules):
     started=time.time()
     hl,orders,account,active,hlbook,lbook=await asyncio.gather(
@@ -52,6 +112,7 @@ async def observe(rest,accounts,rules):
         rest.lighter('accountActiveOrders',dict(account_index=int(accounts['lighter']),market_id=rules['lighter'].market_id)),
         rest.info(dict(type='l2Book',coin='io:SNDK')),
         rest.lighter('orderBookOrders',dict(market_id=rules['lighter'].market_id,limit=100)))
+    entropy_funds=await entropy_available(rest,accounts['entropy'],hl)
     if time.time()-started>5: raise RecoveryRequired('observation window too wide')
     positions=hl['assetPositions']
     if not isinstance(positions,list) or not isinstance(orders,list): raise RecoveryRequired('HL snapshot incomplete')
@@ -72,7 +133,7 @@ async def observe(rest,accounts,rules):
     if lp and integer(lp[0]['sign']) not in (-1,1): raise RecoveryRequired('invalid position sign')
     now=time.time()
     snapshots=dict(entropy=AccountSnapshot('entropy',accounts['entropy'],decimal(hp[0]['szi']) if hp else D(0),
-        decimal(hl['withdrawable']),now,True,tuple(str(o['oid']) for o in orders)),
+        entropy_funds,now,True,tuple(str(o['oid']) for o in orders)),
         lighter=AccountSnapshot('lighter',accounts['lighter'],decimal(lp[0]['position'])*integer(lp[0]['sign']) if lp else D(0),
         decimal(la['available_balance']),now,True,tuple(str(o['order_index']) for o in active['orders'])))
     if any(not s.valid(now) for s in snapshots.values()): raise RecoveryRequired('invalid account observation')
@@ -322,6 +383,7 @@ async def run(args):
                 snapshots,_=await observe(rest,accounts,rules)
                 fees=await fee_guard(rest,accounts,scale,required=False)
                 return dict(mode='READ_ONLY_PREFLIGHT',real_orders_sent=False,
+                    conservative_available={name:str(s.available) for name,s in snapshots.items()},
                     account_domain=account_digest(accounts),
                     flat=all(s.position==0 and not s.open_orders for s in snapshots.values()),
                     sdk_and_credentials_not_loaded=not authenticated_read,settlement_contract_verified=False,

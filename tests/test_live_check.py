@@ -25,6 +25,7 @@ def runtime(tmp_path,monkeypatch):
         def __init__(self,*a): self.token=None
         async def info(self,p):
             kind=p['type']
+            if kind=='userAbstraction': return 'disabled'
             if kind=='perpDexs': return [None,dict(name='io')]
             if kind=='extraAgents':
                 import time

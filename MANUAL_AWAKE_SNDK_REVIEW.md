@@ -90,3 +90,21 @@ reduce-only IOC豁免min_base；保留开仓最低数量、精度、真实仓位
 即使长稳通过，上述残余数量退出的真实行为与临场签名者授权仍须确认；
 因此本方案是可review的计划，不是已经能发送的放行通知。
 本轮不修改env实盘开关、不下单、不主动休眠、不停止现有行情采集。
+
+## 2026-10-24：统一账户资金口径修正
+
+真实只读查询确认当前账户是unifiedAccount，io collateralToken=0（USDC）。
+此模式不能把io.withdrawable当作可用资金；改从spotClearinghouseState读取USDC。
+开仓保守额度为max(余额-冻结-所有USDC DEX保证金预留-未实现亏损-挂单全额名义预留,0)。
+各DEX保证金取totalMarginUsed、逐仓/全仓position.marginUsed合计、crossMaintenanceMarginUsed
+加逐仓保证金三者的最大值；不使用浮盈增资，也不抵消反向仓位或减仓订单预留。
+冻结和预留可能重叠，允许少计可用额度，不能把它描述为精确可提现金额。
+查询覆盖主永续和全部HIP-3 DEX；其他抵押币不冲减USDC，io抵押币改变则阻断。
+模式/DEX列表变化、缺失数据、过期状态或查询失败均不推定占用为零。
+Standard（disabled）继续使用io独立余额；portfolioMargin和未知模式暂不支持。
+所有观察仍须在5秒窗口内完成，资金检查在prepare和send阶段各自重新执行。
+官方依据：https://hyperliquid.gitbook.io/hyperliquid-docs/trading/account-abstraction-modes
+
+修正后的真实只读核验：Entropy保守可用99.810698，Lighter可用99.757359；
+SNDK双边空仓，无活动订单。此处仅为观察快照，发送前必须刷新。
+代码变更使旧长稳指纹不再适用，不能直接沿用旧放行结果；未授权/执行真实交易。
