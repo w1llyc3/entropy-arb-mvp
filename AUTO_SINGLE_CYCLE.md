@@ -17,12 +17,13 @@ the host awake; the checkbox is a declaration, not proof of human presence.
 Closing the browser does not stop the worker. Existing clock discontinuity,
 unknown-order, ownership, stale-book and bounded reduction rules still apply.
 
-Only the two Windows sleep evidence checks are waived for this scope. They
-remain UNVERIFIED. Standard mode still requires them. The waiver is validated
+The Windows sleep evidence checks and fixed soak duration are waived for this
+scope. They remain UNVERIFIED unless separately proven. Standard mode still
+requires them. The waiver is validated
 again at worker startup, entry preparation and immediately before signing;
 it never disables account, source, ledger, quantity or price checks. The
-attended scope also requires its nine isolated process fault scenarios in the
-current source's completed soak evidence. It does not authorize unattended use
+attended scope also requires its ten isolated process fault scenarios in the
+current source's completed validation evidence. It does not authorize unattended use
 or count an hour as 24 hours.
 
 Saving parameters never starts checks or orders. A stale account report can
@@ -94,8 +95,8 @@ The existing conservative first-entry evidence is necessary, not a claim that
 unlimited automatic trading is qualified. The separate once-only authorization
 and hard-coded single-cycle policy bound this runner. Before entry, the runner
 automatically refreshes read-only SDK/account/history evidence and retains a
-timestamped artifact, then re-evaluates source, retained one-hour-minimum soak ledger, actual
-Windows power events and account identity. Send rechecks this evidence, actual
+timestamped artifact, then re-evaluates source, retained fault-validation ledgers,
+scope-appropriate stability/recovery evidence and account identity. Send rechecks this evidence, actual
 signal, depth and $11 cap. Expired entry evidence does not by itself block an
 already-owned inventory reduction after resume.
 
@@ -240,3 +241,21 @@ evidence remains fail-closed. Existing inventory recovery is not delayed by this
 pre-entry backoff. Known local recovery errors retain fixed diagnostic codes,
 including changed collateral domain and stale collateral; arbitrary SDK exception
 messages are never persisted. Historical generic errors cannot be reconstructed.
+
+## Bounded release validation without a fixed waiting period (2026-10-30)
+
+At the user's request, MANUAL_AWAKE_ONLY and ATTENDED_AWAKE_SINGLE_CYCLE
+no longer require a one-hour hold after every code change. Run
+`tools/validate_auto_service.py --faults-only --output <fresh evidence path>`
+to complete all 30 real-child synthetic fault cases and retain their SQLite
+ledgers. The report must finish successfully, match current source and harness,
+and pass ledger hash verification; running, failed or stale evidence cannot
+authorize entry. Fresh account, deployment opt-in, reviewed version, risk bounds,
+funding, ownership and send-time checks remain required.
+
+The timed soak checks remain visible as unverified/waived for these bounded
+scopes. Short fault validation is never labelled one-hour or 24-hour stability.
+Standard/unattended release still requires stability and recovery evidence;
+this change does not authorize unattended trading. Extended stability runs can
+be scheduled deliberately for deployment or significant execution changes,
+without imposing a fixed wait on every attended test iteration.

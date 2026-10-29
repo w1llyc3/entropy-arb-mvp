@@ -169,10 +169,14 @@ def main():
     p.add_argument('--seconds',type=float,default=SOAK_MIN_SECONDS)
     p.add_argument('--cycle-sec',type=float,default=10)
     p.add_argument('--observe-windows',action='store_true')
+    p.add_argument('--faults-only',action='store_true',help='complete the fault matrix without an additional timed hold; never claims soak or sleep proof')
     p.add_argument('--child',type=Path,help=argparse.SUPPRESS)
     p.add_argument('--exchange',type=Path,help=argparse.SUPPRESS)
     p.add_argument('--resume-child',action='store_true',help=argparse.SUPPRESS)
     args=p.parse_args()
+    if args.faults_only:
+        if args.observe_windows or args.child:p.error('--faults-only cannot observe Windows or run a child')
+        args.seconds=1
     if args.child:
         state=args.child.resolve()
         policy=json.loads((state/'policy.json').read_text())
@@ -188,6 +192,7 @@ def main():
     metadata=dict(mode='ISOLATED_AUTO_WORKER_SYNTHETIC_EXCHANGE',pid=os.getpid(),candidate_sha256=digest,
         fixture_sha256=fixture_hash,commit=subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip(),
         requested_sec=args.seconds,minimum_soak_seconds=SOAK_MIN_SECONDS,started_utc=time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime(wall)),state_dir=str(state),
+        validation_kind='FAULT_MATRIX' if args.faults_only else 'TIMED_VALIDATION',
         real_orders_sent=0,accounts_loaded=False,collector_touched=False,external_network_allowed=False,
         synthetic_accounts_loaded=True,real_accounts_loaded=False,
         real_windows_sleep_verified=False,automatic_live_enabled=False,gate_scope='synthetic gates only; not production readiness')

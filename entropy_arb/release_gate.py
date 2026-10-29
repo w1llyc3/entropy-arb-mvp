@@ -72,25 +72,27 @@ def evaluate(root,paths,*,now=None,accounts=None,manual_awake_only=False,attende
     if auto_soak:
         cases=soak.get('scenarios',[])
         if not isinstance(cases,list) or not all(isinstance(s,dict) for s in cases):cases=[]
-        expected={(d,f) for d in ('BUY_ENTROPY','SELL_ENTROPY') for f in ('none','lost_ack','partial','crash','crash_before_submit','unknown','stale','stop','clock')}
+        expected={(d,f) for d in ('BUY_ENTROPY','SELL_ENTROPY') for f in ('none','lost_ack','partial','crash','crash_before_submit','unknown','stale','stop','clock','read_retry')}
         covered={(s.get('direction'),s.get('fault')) for s in cases if s.get('passed') is True and s.get('positions_flat') is True and s.get('network_attempts')==0}
         fault_coverage=bool(expected<=covered and cases and all(s.get('passed') is True for s in cases)
-            and cases[-1].get('worker_lifetime_sec',0)>=SOAK_MIN_SECONDS
-            and cases[-1].get('continuous_hold_sec',0)>=SOAK_MIN_SECONDS
             and soak.get('external_network_allowed') is False)
-    checks['session_soak_min_duration']=bool(soak.get('passed') is True and soak.get('running') is False
-        and qualified and soak.get('elapsed_sec',0)>=SOAK_MIN_SECONDS
-        and soak.get('requested_sec',0)>=SOAK_MIN_SECONDS and fault_coverage
+    checks['runtime_fault_validation']=bool(soak.get('passed') is True and soak.get('running') is False and fault_coverage
         and soak.get('real_orders_sent')==0 and soak.get('accounts_loaded') is False)
+    continuous=not auto_soak or bool(cases and cases[-1].get('worker_lifetime_sec',0)>=SOAK_MIN_SECONDS
+        and cases[-1].get('continuous_hold_sec',0)>=SOAK_MIN_SECONDS)
+    checks['session_soak_min_duration']=bool(checks['runtime_fault_validation'] and continuous
+        and qualified and soak.get('elapsed_sec',0)>=SOAK_MIN_SECONDS and soak.get('requested_sec',0)>=SOAK_MIN_SECONDS)
     if attended:
         expected_faults={'none','lost_ack','partial','crash','crash_before_submit','unknown','stale','stop','clock','read_retry'}
         checked_faults={s.get('fault') for s in soak.get('scenarios',[]) if isinstance(s,dict)
             and s.get('supervision')=='ATTENDED_AWAKE' and s.get('direction')=='SELL_ENTROPY'
             and s.get('passed') is True and s.get('positions_flat') is True and s.get('network_attempts')==0}
         checks['attended_fault_coverage']=bool(auto_soak and expected_faults<=checked_faults)
+    checks['validation_timestamps']=False
     try:
         began=datetime.fromisoformat(soak['started_utc'].replace('Z','+00:00')).timestamp()
         ended=datetime.fromisoformat(soak['completed_utc'].replace('Z','+00:00')).timestamp()
+        checks['validation_timestamps']=began<=ended<=now
         checks['soak_wall_clock_min_duration']=SOAK_MIN_SECONDS<=ended-began and began<=ended<=now
         if auto_soak:
             checks['soak_retained_ledger']=bool(soak['scenarios'])
@@ -127,8 +129,15 @@ def evaluate(root,paths,*,now=None,accounts=None,manual_awake_only=False,attende
     # Explicit, frozen attended single-cycle policy is a separate scoped waiver.
     # Standard/unattended callers retain the physical recovery requirement.
     waived=['resume_current_source','real_windows_resume'] if manual_awake_only or attended else []
+    # User-authorized bounded, attended testing uses completed fault validation,
+    # not an elapsed-time release delay. Keep duration results truthful and keep
+    # standard/unattended evidence requirements unchanged.
+    if manual_awake_only or attended:
+        waived+=['session_soak_min_duration','soak_wall_clock_min_duration']
     blockers=[name for name,passed in checks.items() if not passed and name not in waived]
-    return dict(manual_entry_evidence_ready=not blockers,automatic_live_enabled=False,minimum_soak_seconds=SOAK_MIN_SECONDS,
+    return dict(manual_entry_evidence_ready=not blockers,automatic_live_enabled=False,
+                minimum_soak_seconds=0 if manual_awake_only or attended else SOAK_MIN_SECONDS,
+                validation_policy='FAULT_MATRIX' if manual_awake_only or attended else 'FAULT_MATRIX_AND_SOAK',
                 checks=checks,blockers=blockers,candidate_sha256=digest,
                 test_mode='ATTENDED_AWAKE_SINGLE_CYCLE' if attended else 'MANUAL_AWAKE_ONLY' if manual_awake_only else 'STANDARD',waived_checks=waived,
                 real_windows_resume_verified=checks['real_windows_resume'],
