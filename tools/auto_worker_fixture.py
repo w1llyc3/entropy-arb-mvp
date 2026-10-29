@@ -148,6 +148,14 @@ async def worker(state,exchange_path,policy,resume=False):
     async def signers(*a):return SimpleNamespace(address=agent),lambda *a:{},Signer()
     async def reader(*a):return Signer()
     async def collect(*a,**kw):return dict(simulation=True,real_orders_sent=0)
+    original_observe=live_check.observe
+    async def observe(*a,**kw):
+        # Replay four rejected account windows before a fresh observation.
+        if exchange.get('fault')=='read_retry' and int(exchange.get('fault_used'))<4:
+            exchange.set('fault_used',int(exchange.get('fault_used'))+1)
+            from entropy_arb.storage import ObservationUnavailable
+            raise ObservationUnavailable('OBSERVATION_WINDOW_TOO_WIDE')
+        return await original_observe(*a,**kw)
     class Continuity(ClockContinuity):
         def observe(self):
             if exchange.get('fault')=='clock' and exchange.get('phase')=='simulate-gap' and exchange.get('fault_used')=='0':
@@ -176,6 +184,7 @@ async def worker(state,exchange_path,policy,resume=False):
     with ExitStack() as stack:
         for target,value in {'entropy_arb.auto_live.read_operator_env':env,'entropy_arb.live_check.read_operator_env':env,
             'entropy_arb.live_check.RestTransport':Rest,'entropy_arb.live_check.make_signers':signers,
+            'entropy_arb.live_check.observe':observe,
             'entropy_arb.live_check.make_read_signer':reader,'entropy_arb.auto_live.SessionBooks':Feed,
             'entropy_arb.auto_live.ClockContinuity':Continuity,'entropy_arb.live_execution.ManualLiveExecutor.execute':execute,
             'entropy_arb.auto_live.require_manual_entry_evidence':lambda *a,**k:{'synthetic':True},

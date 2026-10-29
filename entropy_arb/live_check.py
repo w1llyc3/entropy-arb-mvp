@@ -20,7 +20,7 @@ from .live_adapter import MarketRules,HyperliquidAdapter,LighterAdapter,decimal,
 from .live_execution import ManualLiveExecutor,LIVE_ACK
 from .live_transport import RestTransport,read_operator_env,make_signers,make_read_signer,inspect_operator_env,ExchangeReadError
 from .ownership import OwnerLock,account_locks,AccountLease
-from .storage import Ledger,LegSpec,RecoveryRequired,EvidenceConflict,TERMINAL
+from .storage import Ledger,LegSpec,RecoveryRequired,ObservationUnavailable,EvidenceConflict,TERMINAL
 from .history_audit import audit as audit_history
 from .release_gate import require_manual_entry_evidence,account_digest
 
@@ -126,7 +126,9 @@ async def observe(rest,accounts,rules):
         rest.info(dict(type='l2Book',coin='io:SNDK')),
         rest.lighter('orderBookOrders',dict(market_id=rules['lighter'].market_id,limit=100)),
         entropy_available(rest,accounts['entropy']))
-    if not 0<=time.time()-started<=5: raise RecoveryRequired('observation window too wide')
+    elapsed=time.time()-started
+    if not 0<=elapsed<float('inf'): raise RecoveryRequired('invalid observation clock')
+    if elapsed>5: raise ObservationUnavailable('OBSERVATION_WINDOW_TOO_WIDE')
     positions=hl['assetPositions']
     if not isinstance(positions,list) or not isinstance(orders,list): raise RecoveryRequired('HL snapshot incomplete')
     hp=[p['position'] for p in positions if p['position']['coin']=='io:SNDK']

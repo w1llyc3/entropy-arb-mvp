@@ -8,7 +8,7 @@ import pytest
 
 from entropy_arb.auto_single_cycle import CycleJournal,SingleCycle
 from entropy_arb.auto_live import run,validate_scope,validate_entry_market,limits
-from entropy_arb.storage import RecoveryRequired
+from entropy_arb.storage import RecoveryRequired,ObservationUnavailable
 
 
 class Backend:
@@ -69,6 +69,108 @@ def test_once_authorized_entry_and_exit_need_no_per_order_confirmation(cycle):
         await c.tick();assert len(b.sent)==2
     asyncio.run(workflow())
     with pytest.raises(RecoveryRequired):c.authorize(live_enabled=True)
+
+
+def test_four_slow_reads_do_not_consume_budget_then_fresh_signal_opens_once(cycle):
+    c,b,j,t=cycle
+    original=b.inspect
+    async def unavailable():raise ObservationUnavailable('OBSERVATION_WINDOW_TOO_WIDE')
+    b.inspect=unavailable
+    deadline=j.load()['deadline']
+    for _ in range(4):
+        t[0]+=9
+        s=asyncio.run(c.tick())
+        assert s['state']=='WAITING_EVIDENCE' and not s['entry_disabled'] and not s['entry_used']
+        assert not b.sent and not b.view['operations'] and s['deadline']==deadline
+    b.inspect=original
+    b.view['quotes_valid']=False
+    asyncio.run(c.tick());assert not b.sent
+    b.view['quotes_valid']=True
+    asyncio.run(c.tick());asyncio.run(c.tick())
+    assert b.sent==['entry'] and j.load()['read_failures']==4
+    assert j.db.execute("select count(*) from audit where kind='READ_RETRY_NO_ORDER'").fetchone()[0]==4
+
+
+@pytest.mark.parametrize('boundary',['stop','deadline','restart','clock'])
+def test_waiting_read_failure_cannot_erase_stop_deadline_or_recovery(cycle,boundary):
+    c,b,j,t=cycle;original=b.inspect
+    async def unavailable():raise ObservationUnavailable('READ_NETWORK_UNAVAILABLE')
+    b.inspect=unavailable;asyncio.run(c.tick())
+    if boundary=='stop':c.stop()
+    elif boundary=='deadline':t[0]+=3601
+    elif boundary=='restart':c.recover()
+    else:c.stop('CLOCK_OR_SCHEDULER_INTERRUPTION')
+    asyncio.run(c.tick());assert j.load()['entry_disabled']
+    assert j.load()['state']=='RECOVERY_REQUIRED'  # Cannot declare flat from failed reads.
+    b.inspect=original
+    s=asyncio.run(c.tick())
+    assert s['state']=='EXPIRED' and not b.sent
+    assert s['termination_reason']
+
+
+def test_read_failure_after_submission_keeps_budget_and_queries_unknown(cycle):
+    c,b,j,t=cycle;asyncio.run(c.tick());original=b.inspect
+    async def unavailable():raise ObservationUnavailable('READ_NETWORK_UNAVAILABLE')
+    b.inspect=unavailable;asyncio.run(c.tick())
+    assert j.load()['entry_used'] and j.load()['entry_disabled']
+    b.inspect=original;b.view['operations'][0]['legs'][0]['outcome']='unknown'
+    asyncio.run(c.tick());asyncio.run(c.tick())
+    assert b.sent==['entry'] and b.canceled==['entropy','entropy']
+
+
+@pytest.mark.parametrize('fault',['foreign','position','evidence'])
+def test_fresh_read_after_wait_still_requires_clean_account_and_ledger(cycle,fault):
+    c,b,j,t=cycle;original=b.inspect
+    async def unavailable():raise ObservationUnavailable('OBSERVATION_WINDOW_TOO_WIDE')
+    b.inspect=unavailable;asyncio.run(c.tick());b.inspect=original
+    if fault=='foreign':b.view['operations']=[dict(id='foreign')]
+    elif fault=='position':b.view['positions_match']=False
+    else:b.view['evidence_errors']=['unverified']
+    s=asyncio.run(c.tick())
+    assert s['state']=='RECOVERY_REQUIRED' and s['entry_disabled'] and not b.sent
+
+
+def test_non_transient_read_error_is_not_retried_as_waiting(cycle):
+    c,b,j,t=cycle
+    async def invalid():raise RecoveryRequired('account identity mismatch')
+    b.inspect=invalid
+    with pytest.raises(RecoveryRequired):asyncio.run(c.tick())
+    assert not b.sent and not j.load().get('read_failures')
+
+
+def test_original_stop_cause_survives_flat_and_journal_reopen(cycle):
+    import json
+    c,b,j,t=cycle
+    c.stop('COMMAND_ERROR_RecoveryRequired');c.stop('OPERATOR_STOP')
+    s=asyncio.run(c.tick())
+    assert s['reason']=='FLAT_CONFIRMED_BY_EXCHANGE'
+    assert s['termination_reason']=='COMMAND_ERROR_RecoveryRequired'
+    rows=j.db.execute("select detail from audit where kind='NEW_ENTRIES_DISABLED' order by seq").fetchall()
+    assert json.loads(rows[0][0])['reason']=='COMMAND_ERROR_RecoveryRequired'
+
+
+def test_legacy_audit_is_migrated_without_losing_prior_events(tmp_path):
+    import sqlite3
+    path=tmp_path/'legacy.sqlite'
+    db=sqlite3.connect(path)
+    db.execute('CREATE TABLE audit(seq INTEGER PRIMARY KEY,observed REAL NOT NULL,kind TEXT NOT NULL)')
+    db.execute("INSERT INTO audit VALUES(1,1,'OLD_EVENT')");db.commit();db.close()
+    j=CycleJournal(path)
+    try:
+        c=SingleCycle(j,Backend());c.authorize(live_enabled=True);c.stop('OPERATOR_STOP')
+        assert j.db.execute('select kind,detail from audit where seq=1').fetchone()==('OLD_EVENT',None)
+        assert j.load()['stop_reason']=='OPERATOR_STOP'
+    finally:j.close()
+
+
+@pytest.mark.parametrize('status,category,retry',[(503,'HTTP',True),(429,'HTTP',True),(None,'TimeoutError',True),(401,'HTTP',False),(None,'ClientConnectorCertificateError',False)])
+def test_backend_only_classifies_retryable_read_transport_errors(tmp_path,status,category,retry):
+    from entropy_arb.auto_live import RealBackend
+    from entropy_arb.live_transport import ExchangeReadError
+    b=RealBackend(None,tmp_path,None,None)
+    async def failed(*a,**kw):raise ExchangeReadError('/account',status,category)
+    b.call=failed
+    with pytest.raises(ObservationUnavailable if retry else ExchangeReadError):asyncio.run(b.inspect())
 
 
 def test_stop_while_waiting_does_not_open_even_if_signal_arrives(cycle):

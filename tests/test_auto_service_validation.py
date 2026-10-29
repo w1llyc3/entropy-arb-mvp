@@ -44,3 +44,10 @@ def test_attended_scope_runs_actual_child_with_owned_exit(tmp_path):
     assert result['passed'] and result['positions_flat']
     assert result['supervision']=='ATTENDED_AWAKE' and result['opening_submissions']==2
     assert result['network_attempts']==0
+
+
+def test_attended_child_recovers_four_failed_reads_then_completes_one_pair(tmp_path):
+    result=scenario(tmp_path/'slow-read','SELL_ENTROPY','read_retry',attended=True)
+    assert result['passed'] and result['positions_flat']
+    assert result['opening_submissions']==2 and result['reduction_submissions']==2
+    assert result['network_attempts']==0

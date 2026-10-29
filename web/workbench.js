@@ -14,6 +14,7 @@ function formRules(){const r={symbol:selectedSymbol(),run_mode:el('run_mode').va
 function fillRules(r){el('attended').checked=r.supervision==='ATTENDED_AWAKE';for(const k of [...numericFields,'direction','strategy'])if(r[k]!=null)el(k).value=String(r[k]);}
 function policyRules(p){return {supervision:p.supervision,direction:p.direction,strategy:'SPREAD',entry_bps:p.entry_net_bps,exit_bps:p.exit_residual_bps,order_usd:p.order_usd,max_inventory_usd:p.max_inventory_usd,max_unhedged_usd:p.max_unhedged_usd,duration_minutes:p.entry_wait_seconds/60,max_loss_usd:p.max_loss_usd,slippage_bps:p.slippage_bps,fee_entropy_bps:p.cost_estimates?.fee_entropy_bps??'.9',fee_lighter_bps:p.cost_estimates?.fee_lighter_bps??'0',funding_buffer_bps:p.cost_estimates?.funding_buffer_bps??'1'};}
 const canPreflight=()=>{const r=liveData?.readiness;return r?.can_start_preflight??r?.ready;};
+const liveReason=code=>({OBSERVATION_WINDOW_TOO_WIDE:'账户观测超过 5 秒，等待重新核验',READ_NETWORK_UNAVAILABLE:'查询网络暂不可用，等待重新核验',ENTRY_DEADLINE_REACHED:'等待开仓期限已到',OPERATOR_STOP:'用户请求停止',CLOCK_OR_SCHEDULER_INTERRUPTION:'时钟或调度中断，禁止新开仓',CYCLE_COMPLETED:'本轮处理完成'}[code]||code);
 const realMode=()=>el('run_mode').value==='REAL_AUTO';
 const zone = () => el("zone").value;
 const selectedSymbol = () => el("symbol").value;
@@ -198,6 +199,9 @@ async function loadLive() {
     el('mode-badge').textContent=liveData.active ? '真实 Session · '+liveData.active.state : realMode()?'实盘单轮 · 尚未启动':'观察 / 模拟 · 实盘未运行';
     if(realMode() && liveData.active)fillRules(policyRules(liveData.active.policy));
     el('live-status').textContent=current ? `SNDK · ${current.policy.direction==='BUY_ENTROPY'?'买 Entropy / 卖 Lighter':'卖 Entropy / 买 Lighter'} · ${current.state} · ${current.id.slice(0,10)} · 后台${current.worker_running?'运行中':'未运行 / 状态需核验'}${current.stop_requested?' · 已请求停止开仓与收尾':''}` : '工作台后端在线；真实执行进程未启动。左侧保存参数不会开启真实下单。';
+    if(current?.cycle?.state==='WAITING_EVIDENCE')el('live-status').textContent+=' · 等待账户核验，本次未下单；查询成功且盘口新鲜后才重新判断开仓';
+    const cause=current?.cycle?.termination_reason || current?.cycle?.stop_reason || current?.cycle?.reason;
+    if(cause)el('live-status').textContent+=' · 原因：'+liveReason(cause);
     if(liveData.active)renderLivePolicy(liveData.active.policy,true);
     const observation=current?.cycle?.observation;
     const fresh=observation && Date.now()/1000-observation.observed_at<=15 && Date.now()/1000>=observation.observed_at;
@@ -210,7 +214,7 @@ async function loadLive() {
     el('live-pnl').textContent=observation?.pnl_before_funding!=null ? `确认成交现金流 + 可执行价估值：$${Number(observation.pnl_before_funding).toFixed(4)}（未计资金费，非最终结算）${fresh?'':' · 估值快照已过期'}` : '真实盈亏：费用 / 盘口证据不足；未计算最终收益';
     el('live-orders').textContent=(current?.orders||[]).map(o=>`${o.venue} · ${o.reduce_only?'减仓':'开仓'} · ${o.is_buy?'买':'卖'} ${o.qty} @ ${o.limit_px} · 已成交 ${o.filled} · ${o.submit_state} / ${o.outcome} · ${o.id.slice(0,8)}`).join('\n');
     el('live-fills').textContent=current?.fills?.length ? `已核验真实成交 ${current.fills.length} 条 · 已知手续费 $${current.fills.reduce((n,f)=>n+Number(f.fee),0).toFixed(4)}；最终结算仍未验证。` : '暂无完整财务成交证据；不表示没有成交，先核对订单累计成交量。';
-    el('live-events').textContent=(current?.events||[]).slice(0,12).map(e=>`${fmt(e.observed)} · ${e.kind}`).join('\n');
+    el('live-events').textContent=(current?.events||[]).slice(0,12).map(e=>`${fmt(e.observed)} · ${e.kind}${e.detail?.reason?' · '+liveReason(e.detail.reason):''}`).join('\n');
     el('live-download').disabled=!current;
     el('live-history').replaceChildren();
     for(const s of liveData.sessions){const b=document.createElement('button');b.textContent=`SNDK · ${fmt(s.created)} · ${s.state} · 下载报告`;b.addEventListener('click',()=>downloadLive(s.id));el('live-history').append(b);}

@@ -209,3 +209,17 @@ test('attended startup refreshes stale accounts and requires explicit confirmati
   const sent=requests.filter(r=>r.url==='/api/live/start');
   assert.equal(sent.length,1);assert.equal(sent[0].body.rules.supervision,'ATTENDED_AWAKE');
 });
+
+test('read retry and terminal cause are visible without authorizing another session',async()=>{
+  const {el,live,context,requests}=await setup();
+  live.active={id:'read-wait',state:'WAITING_EVIDENCE',policy:{direction:'SELL_ENTROPY'},worker_running:true,orders:[],fills:[],events:[{observed:1,kind:'READ_RETRY_NO_ORDER',detail:{reason:'OBSERVATION_WINDOW_TOO_WIDE'}}],cycle:{state:'WAITING_EVIDENCE',reason:'OBSERVATION_WINDOW_TOO_WIDE'}};
+  live.sessions=[live.active];await vm.runInContext('refresh()',context);
+  assert.match(el('live-status').textContent,/等待账户核验/);
+  assert.match(el('live-events').textContent,/账户观测超过 5 秒/);
+  assert.equal(el('live-start').disabled,true);
+  live.active.state='EXPIRED';live.active.cycle={state:'EXPIRED',reason:'FLAT_CONFIRMED_BY_EXCHANGE',termination_reason:'OPERATOR_STOP'};
+  live.active.worker_running=false;live.active=null;
+  await vm.runInContext('refresh()',context);
+  assert.match(el('live-status').textContent,/用户请求停止/);
+  assert.equal(requests.filter(r=>r.url==='/api/live/start').length,0);
+});

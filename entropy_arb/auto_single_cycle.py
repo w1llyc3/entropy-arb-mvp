@@ -10,7 +10,7 @@ import json
 import sqlite3
 import time
 
-from .storage import RecoveryRequired
+from .storage import RecoveryRequired,ObservationUnavailable
 
 POLICY = dict(symbol="SNDK",direction="SELL_ENTROPY",entry_net_bps="4",exit_residual_bps="2",
               order_usd="11",max_inventory_usd="11",max_unhedged_usd="11",max_loss_usd="0.25",
@@ -107,6 +107,8 @@ class CycleJournal:
         self.db.execute("PRAGMA synchronous=FULL")
         self.db.executescript("CREATE TABLE IF NOT EXISTS cycle(id INTEGER PRIMARY KEY CHECK(id=1),payload TEXT NOT NULL);"
                               "CREATE TABLE IF NOT EXISTS audit(seq INTEGER PRIMARY KEY,observed REAL NOT NULL,kind TEXT NOT NULL);")
+        if 'detail' not in {r[1] for r in self.db.execute('PRAGMA table_info(audit)')}:
+            self.db.execute('ALTER TABLE audit ADD COLUMN detail TEXT')
 
     def load(self):
         row=self.db.execute("SELECT payload FROM cycle WHERE id=1").fetchone()
@@ -116,7 +118,8 @@ class CycleJournal:
         self.db.execute("BEGIN IMMEDIATE")
         try:
             self.db.execute("INSERT INTO cycle VALUES(1,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload",(json.dumps(data,sort_keys=True),))
-            self.db.execute("INSERT INTO audit(observed,kind) VALUES(?,?)",(self.now(),kind))
+            detail={k:data[k] for k in ('state','reason','stop_reason','last_read_error','read_failures') if k in data}
+            self.db.execute("INSERT INTO audit(observed,kind,detail) VALUES(?,?,?)",(self.now(),kind,json.dumps(detail,sort_keys=True)))
             self.db.execute("COMMIT")
         except BaseException:
             self.db.execute("ROLLBACK");raise
@@ -145,6 +148,7 @@ class SingleCycle:
 
     def stop(self,reason="OPERATOR_STOP"):
         s=self.journal.load();s.update(entry_disabled=True,reason=reason)
+        s.setdefault('stop_reason',reason)
         self.journal.save(s,"NEW_ENTRIES_DISABLED")
 
     def quote(self,view):
@@ -164,7 +168,18 @@ class SingleCycle:
         if s.get('policy_hash')!=self.policy_hash or s.get('policy')!=self.policy:
             raise RecoveryRequired('session policy changed')
         if s["state"] in ("DONE","EXPIRED"):return s
-        view=await self.backend.inspect()
+        try:view=await self.backend.inspect()
+        except ObservationUnavailable as exc:
+            s['last_read_error']=exc.code
+            s['last_read_failure_at']=self.now()
+            s['read_failures']=s.get('read_failures',0)+1
+            # Never reset a consumed entry budget, recovery/stop flag or deadline.
+            if not s['entry_used'] and not s['entry_disabled'] and self.now()<s['deadline'] and s['state'] in ('WAITING','WAITING_EVIDENCE'):
+                s.update(state='WAITING_EVIDENCE',reason=exc.code)
+                self.journal.save(s,'READ_RETRY_NO_ORDER');return s
+            s.update(state='RECOVERY_REQUIRED',entry_disabled=True,reason=exc.code)
+            s.setdefault('stop_reason','ENTRY_DEADLINE_REACHED' if self.now()>=s['deadline'] else exc.code)
+            self.journal.save(s,'READ_FAILURE_QUERY_ONLY');return s
         s['observation']={k:view.get(k) for k in ('positions','positions_match','quotes_valid',
             'fees_complete','pnl_before_funding','evidence_errors')}
         s['observation']['observed_at']=self.now()
@@ -178,6 +193,9 @@ class SingleCycle:
         if not view.get("positions_match") or view.get("evidence_errors"):
             s.update(state="RECOVERY_REQUIRED",entry_disabled=True,reason="UNVERIFIED_ORDER_OR_POSITION")
             self.journal.save(s,"EXCHANGE_EVIDENCE_BLOCKED");return s
+        if s['state']=='WAITING_EVIDENCE' and not s['entry_disabled'] and not s['entry_used']:
+            s.update(state='WAITING',reason=None)
+            self.journal.save(s,'READ_RECOVERED_FRESH_EVIDENCE')
         pending=[leg for op in operations for leg in op["legs"] if leg["outcome"] not in view["terminal_states"]]
         if pending:
             s.update(state="RECOVERY_REQUIRED",entry_disabled=True,reason="PENDING_OR_UNKNOWN_NO_NEW_ENTRY")
@@ -193,6 +211,7 @@ class SingleCycle:
         if not all(q.is_finite() for q in positions.values()):
             raise RecoveryRequired('nonfinite exchange position')
         if all(q==0 for q in positions.values()) and (s["entry_used"] or s["entry_disabled"] or self.now()>=s["deadline"]):
+            s['termination_reason']=s.get('stop_reason') or s.get('reason') or ('ENTRY_DEADLINE_REACHED' if not s['entry_used'] else 'CYCLE_COMPLETED')
             s.update(state="DONE" if s["entry_used"] else "EXPIRED",financial_complete=bool(view.get("fees_complete")),
                      reason="FLAT_CONFIRMED_BY_EXCHANGE",ended=self.now())
             self.journal.save(s,"QUANTITY_FLAT_NOT_FINANCIAL_SETTLEMENT");return s

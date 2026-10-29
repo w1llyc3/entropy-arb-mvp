@@ -83,7 +83,7 @@ def evaluate(root,paths,*,now=None,accounts=None,manual_awake_only=False,attende
         and soak.get('requested_sec',0)>=SOAK_MIN_SECONDS and fault_coverage
         and soak.get('real_orders_sent')==0 and soak.get('accounts_loaded') is False)
     if attended:
-        expected_faults={'none','lost_ack','partial','crash','crash_before_submit','unknown','stale','stop','clock'}
+        expected_faults={'none','lost_ack','partial','crash','crash_before_submit','unknown','stale','stop','clock','read_retry'}
         checked_faults={s.get('fault') for s in soak.get('scenarios',[]) if isinstance(s,dict)
             and s.get('supervision')=='ATTENDED_AWAKE' and s.get('direction')=='SELL_ENTROPY'
             and s.get('passed') is True and s.get('positions_flat') is True and s.get('network_attempts')==0}

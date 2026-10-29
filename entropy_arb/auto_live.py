@@ -20,12 +20,12 @@ from .auto_single_cycle import POLICY, POLICY_HASH, CycleJournal, SingleCycle,po
 from .continuity import ClockContinuity
 from .live_check import run as command
 from .live_execution import LIVE_ACK
-from .live_transport import read_operator_env
+from .live_transport import read_operator_env,ExchangeReadError
 from .ownership import AccountLease,OwnerLock
 from .paper_session import PaperSession
 from .release_gate import require_manual_entry_evidence
 from .session_books import SessionBooks
-from .storage import RecoveryRequired
+from .storage import RecoveryRequired,ObservationUnavailable
 
 ROOT=Path(__file__).resolve().parents[1]
 
@@ -96,7 +96,15 @@ class RealBackend:
         return await command(args)
 
     async def inspect(self):
-        view=await self.call('auto-inspect')
+        try:view=await self.call('auto-inspect')
+        except ExchangeReadError as exc:
+            # Only retry classified failures of this query-only operation.
+            # Auth, schema, account and submission errors remain fail-closed.
+            if exc.status in (408,429,500,502,503,504) or (exc.status is None and exc.category in (
+                'TimeoutError','ServerTimeoutError','ConnectionTimeoutError','SocketTimeoutError',
+                'ClientConnectorError','ClientConnectionResetError','ServerDisconnectedError')):
+                raise ObservationUnavailable('READ_NETWORK_UNAVAILABLE') from None
+            raise
         for op in view['operations']:validate_scope(op,policy=self.policy)
         if sum(op['intent']=='open' for op in view['operations'])>1 or len(view['operations'])>5:
             raise RecoveryRequired('unexpected automatic ledger budget')

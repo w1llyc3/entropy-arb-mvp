@@ -142,6 +142,10 @@ def scenario(directory,direction,fault,*,hold_seconds=0,heartbeat=None,observe_s
             assert len([o for o in orders if not o['reduce_only']])==expected_count
             assert len(orders)==expected_count*2 and all(Decimal(exchange.get(v))==0 for v in ('entropy','lighter'))
             assert final['cycle']['entry_used'] and final['settlement_verified'] is False
+            if fault=='read_retry':
+                assert final['cycle']['read_failures']==4
+                assert sum(e['kind']=='READ_RETRY_NO_ORDER' for e in final['events'])==4
+                assert any(e['kind']=='READ_RECOVERED_FRESH_EVIDENCE' for e in final['events'])
             assert int(exchange.get('network_attempts'))==0
             expected=direction=='BUY_ENTROPY'
             if orders:assert bool(next(o for o in orders if o['venue']=='entropy' and not o['reduce_only'])['buy'])==expected
@@ -195,7 +199,7 @@ def main():
         temp=output.with_suffix('.tmp');temp.write_text(json.dumps(payload,indent=2),encoding='utf-8');temp.replace(output)
     write(running=True,passed=False,qualifies_as_24h_soak=False)
     error=None
-    faults=('none','lost_ack','partial','crash','crash_before_submit','unknown','stale','stop','clock')
+    faults=('none','lost_ack','partial','crash','crash_before_submit','unknown','stale','stop','clock','read_retry')
     matrix=[(d,f,False) for f in faults for d in ('SELL_ENTROPY','BUY_ENTROPY')]+[('SELL_ENTROPY',f,True) for f in faults]
     continuous=None
     try:

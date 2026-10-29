@@ -115,7 +115,11 @@ class LiveSessions:
                         r=db.execute('SELECT payload FROM cycle WHERE id=1').fetchone()
                         cycle=json.loads(r[0]) if r else None
                         if cycle and cycle.get('policy')!=row['policy']:raise ValueError('cycle policy mismatch')
-                        events=[dict(r) for r in db.execute('SELECT observed,kind FROM audit ORDER BY seq DESC LIMIT 100')]
+                        columns={r[1] for r in db.execute('PRAGMA table_info(audit)')}
+                        fields='observed,kind,detail' if 'detail' in columns else 'observed,kind'
+                        events=[dict(r) for r in db.execute('SELECT '+fields+' FROM audit ORDER BY seq DESC LIMIT 100')]
+                        for event in events:
+                            if event.get('detail'):event['detail']=json.loads(event['detail'])
                 if (state/'ledger.sqlite').exists():
                     with readonly(state/'ledger.sqlite') as db:
                         orders=[dict(r) for r in db.execute('SELECT id,operation_id,venue,market,qty,limit_px,is_buy,reduce_only,submit_state,outcome,filled FROM legs ORDER BY rowid')]

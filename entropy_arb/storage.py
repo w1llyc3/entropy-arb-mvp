@@ -18,6 +18,13 @@ from .execution_contract import OrderIntent, OrderReport, OrderState
 
 class IdempotencyConflict(ValueError): pass
 class RecoveryRequired(RuntimeError): pass
+class ObservationUnavailable(RecoveryRequired):
+    """Retryable read failure, never an order submission result."""
+    def __init__(self, code):
+        if code not in ('OBSERVATION_WINDOW_TOO_WIDE','READ_NETWORK_UNAVAILABLE'):
+            raise ValueError('unknown observation failure code')
+        self.code=code
+        super().__init__(code)
 class EvidenceConflict(RuntimeError): pass
 
 

@@ -60,7 +60,7 @@ def auto_artifacts(tmp_path,monkeypatch):
     for d in ('BUY_ENTROPY','SELL_ENTROPY'):
         for f in ('none','lost_ack','partial','crash','crash_before_submit','unknown','stale','stop','clock'):
             cases.append(dict(direction=d,fault=f,passed=True,positions_flat=True,network_attempts=0))
-    for f in ('none','lost_ack','partial','crash','crash_before_submit','unknown','stale','stop','clock'):
+    for f in ('none','lost_ack','partial','crash','crash_before_submit','unknown','stale','stop','clock','read_retry'):
         cases.append(dict(direction='SELL_ENTROPY',fault=f,passed=True,positions_flat=True,network_attempts=0,supervision='ATTENDED_AWAKE'))
     cases.append(dict(direction='SELL_ENTROPY',fault='none',passed=True,positions_flat=True,network_attempts=0,continuous_hold_sec=3600,worker_lifetime_sec=3601))
     for i,case in enumerate(cases):

@@ -204,3 +204,21 @@ Saving and starting are distinct buttons. The page requires its preview to match
 the saved policy hash and submits draft_version on real startup; the backend
 checks that the saved version and policy still match before allocating a budget.
 Saving does not opt in, change env, pass evidence gates, or authorize real orders.
+## Read-only observation retry (2026-10-29)
+
+Before consuming the entry budget, a classified account-read timeout or observation
+window exceeding five seconds enters `WAITING_EVIDENCE`. It does not create an
+intent, sign, submit, extend the deadline, or declare the account flat. The existing
+one-second loop retries queries; a successful query must still pass account/ledger
+ownership, order-state and fresh-book checks before evaluating the entry signal.
+
+Only transient errors raised during `inspect` qualify. Authentication, identity,
+schema, funding-coverage and unexpected errors remain fail-closed. Once entry is
+consumed, an order is unknown, recovery is entered, STOP is requested, the deadline
+is reached or continuity is lost, a later successful read cannot re-enable entry.
+Preparation/send errors never reset the consumed entry budget.
+
+New audit rows retain sanitized reason codes. Terminal snapshots retain
+`termination_reason` and the first `stop_reason`, separately from the final flat
+confirmation. Existing audit rows without details remain readable; the original
+causes of old sessions cannot be reconstructed retrospectively.
