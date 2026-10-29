@@ -62,8 +62,6 @@ async function loadReport(id) {
 }
 async function refresh() {
   const data = await api("/api/status"); const previous=active;active = data.active;
-  el("state").textContent = active ? states[active.state] : "未运行";
-  el("session-id").textContent = active ? `${active.id.slice(0,10)} · ${active.mode === "PAPER_SIMULATION" ? "盘口模拟" : "仅观察"} · v${active.rules_version}` : "可创建下一次 Session";
   el("session-summary").textContent = active ? `${sessionSymbol(active)} · ${active.rules.direction === "BUY_ENTROPY" ? "买 Entropy / 卖 Lighter" : "卖 Entropy / 买 Lighter"} · 开仓 ${active.rules.entry_bps} bps / 平仓 ${active.rules.exit_bps} bps · 单次 $${active.rules.order_usd} · 库存上限 $${active.rules.max_inventory_usd} / 腿 · ${active.rules.duration_minutes} 分钟（含暂停）${sessionSymbol(active) !== selectedSymbol() ? "。当前浏览其他资产；请切回该 Session 标的后操作。" : ""}` : "先保存规则，再开始观察。";
   el("events").replaceChildren();
   for (const event of data.events.slice().reverse()) {
@@ -205,11 +203,7 @@ async function loadLive() {
     if(liveData.active)renderLivePolicy(liveData.active.policy,true);
     const observation=current?.cycle?.observation;
     const fresh=observation && Date.now()/1000-observation.observed_at<=15 && Date.now()/1000>=observation.observed_at;
-    el('execution-state').textContent=liveData.active?.worker_running?'后台运行':liveData.readiness.ready?'待授权启动':'开仓阻断';
-    el('execution-detail').textContent='真实订单由独立后台执行；页面刷新不授权、不停止订单。';
-    el('execution-inventory').textContent=fresh && observation.positions_match?'已核验快照':'未核验 / 已过期';
-    el('execution-inventory-detail').textContent=observation?`Entropy ${observation.positions?.entropy??'未知'} / Lighter ${observation.positions?.lighter??'未知'}`:'未查询到真实库存证据，不代表空仓';
-    el('execution-fills').textContent=current?.fills?.length?`${current.fills.length} 条成交证据`:'待核验';
+    renderStatusCards();
     el('live-inventory').textContent=observation ? `交易所核验快照 · Entropy ${observation.positions?.entropy??'未知'} / Lighter ${observation.positions?.lighter??'未知'} · ${observation.positions_match && !observation.evidence_errors?.length?'数量与本服务账本一致':'归属未确认，禁止新开仓'} · ${fmt(observation.observed_at)}${fresh?'':' · 已过期，不代表当前仓位'}` : '真实库存：尚无交易所核验；不表示空仓';
     el('live-pnl').textContent=observation?.pnl_before_funding!=null ? `确认成交现金流 + 可执行价估值：$${Number(observation.pnl_before_funding).toFixed(4)}（未计资金费，非最终结算）${fresh?'':' · 估值快照已过期'}` : '真实盈亏：费用 / 盘口证据不足；未计算最终收益';
     el('live-orders').textContent=(current?.orders||[]).map(o=>`${o.venue} · ${o.reduce_only?'减仓':'开仓'} · ${o.is_buy?'买':'卖'} ${o.qty} @ ${o.limit_px} · 已成交 ${o.filled} · ${o.submit_state} / ${o.outcome} · ${o.id.slice(0,8)}`).join('\n');
@@ -221,7 +215,46 @@ async function loadLive() {
   } catch(error) {
     liveData=null;el('live-readiness').textContent='实盘状态接口不可用；禁止启动，不能据此认为订单已停止或仓位已平。';
     el('mode-badge').textContent='实盘状态未知';
+    renderStatusCards(true);
   }
+}
+function renderStatusCards(unavailable=false) {
+  if(unavailable){
+    for(const id of ['state','execution-inventory','execution-fills','execution-state'])el(id).textContent='状态未知';
+    el('session-id').textContent='状态接口连接中断';
+    el('execution-inventory-detail').textContent='不能据此认定空仓';
+    el('execution-fills-detail').textContent='订单与成交需重新查询';
+    el('execution-detail').textContent='后台可能仍在执行，请恢复连接核验。';return;
+  }
+  if(!realMode() && !liveData?.active){
+    el('state').textContent=active ? states[active.state]||active.state : '未运行';
+    el('session-id').textContent=active ? `${sessionSymbol(active)} · ${active.mode==='PAPER_SIMULATION'?'盘口模拟':'仅观察'} · ${active.id.slice(0,10)}` : '观察 / 模拟 · 尚未创建';
+    el('execution-inventory').textContent='查看模式内库存';
+    el('execution-inventory-detail').textContent='模拟库存见下方；不代表真实仓位';
+    el('execution-fills').textContent='不产生真实成交';
+    el('execution-fills-detail').textContent='模拟成交与盈亏见模拟面板';
+    el('execution-state').textContent='观察 / 模拟';
+    el('execution-detail').textContent='当前模式不发送真实订单';return;
+  }
+  const s=liveData?.active||liveData?.sessions?.[0],c=s?.cycle,o=c?.observation;
+  const fresh=o && Number.isFinite(o.observed_at) && Date.now()/1000-o.observed_at>=0 && Date.now()/1000-o.observed_at<=15;
+  const quantities=['entropy','lighter'].map(v=>o?.positions?.[v]);
+  const valid=quantities.every(q=>q!=null && String(q).trim()!=='' && Number.isFinite(Number(q)));
+  const verified=fresh && valid && o.positions_match===true && !o.evidence_errors?.length;
+  const terminal=['DONE','EXPIRED'].includes(s?.state);
+  const titles={STARTING:'正在启动',WAITING:'等待开仓条件',WAITING_EVIDENCE:'等待账户核验',ENTRY_INTENT:'开仓处理中',MANAGING:'管理本轮仓位',EXIT_INTENT:'平仓处理中',DRAINING:'退出 / 收尾中',RECOVERY_REQUIRED:'异常待核验',DONE:'本轮已结束',EXPIRED:'本轮已停止'};
+  el('state').textContent=!s?'实盘未启动':!terminal && !s.worker_running?'待恢复 / 后台未运行':s.stop_requested&&!terminal?'停止开仓 / 收尾中':titles[s.state]||s.state;
+  el('session-id').textContent=s?`SNDK · 实盘 · ${s.id.slice(0,10)} · ${terminal?'后台已结束':s.worker_running?'后台运行中':'需核验'}${o?' · 最近查仓 '+fmt(o.observed_at):''}`:'保存参数后，由你授权启动';
+  const flat=verified && quantities.every(q=>Number(q)===0);
+  el('execution-inventory').textContent=verified?(flat?'已核验空仓':'已核验持仓'):'仓位未核验 / 已过期';
+  el('execution-inventory-detail').textContent=o?`Entropy ${quantities[0]??'未知'} / Lighter ${quantities[1]??'未知'} SNDK${verified?' · 净数量 '+Number((Number(quantities[0])+Number(quantities[1])).toFixed(8))+' SNDK':' · 仅历史快照，不代表当前仓位'}`:'尚无查仓证据，不表示空仓';
+  const orders=s?.orders||[],fills=s?.fills||[],quantityFill=orders.some(r=>Number(r.filled)>0);
+  const noOrders=!!c && c.entry_used===false && !orders.length && !fills.length;
+  el('execution-fills').textContent=fills.length?`${fills.length} 条成交证据`:quantityFill?'已成交 · 财务待核验':noOrders?'尚未下单':orders.length?'已建订单 · 成交待核验':'成交待核验';
+  el('execution-fills-detail').textContent=`本轮 ${orders.length} 条订单记录 · ${fills.length} 条成交证据${fresh && o.fees_complete && o.pnl_before_funding!=null && Number.isFinite(Number(o.pnl_before_funding))?' · 估值 $'+Number(o.pnl_before_funding).toFixed(4)+'（未计资金费，非最终结算）':' · 最终盈亏未确认'}`;
+  el('execution-state').textContent=!s||terminal?(canPreflight()?'可核验后启动':'开仓阻断'):!s.worker_running?'需恢复核验':c?.entry_disabled||s.stop_requested?'禁止新开仓':s.state==='WAITING_EVIDENCE'?'等待查询恢复':s.state==='WAITING'?'条件满足可开仓':'本轮执行中';
+  const cause=c?.termination_reason||c?.stop_reason||c?.reason;
+  el('execution-detail').textContent=cause?liveReason(cause):!s||terminal?'点击启动先核验账户，不会自动开启下一轮。':'仅本轮授权有效；刷新页面不会停止后台。';
 }
 async function liveCommand(action) {
   if(liveBusy)return;
@@ -271,7 +304,7 @@ function modeChanged(){
     if(previousMode!=='REAL_AUTO')paperDraft=formRules();
     if(!liveData?.active)fillRules(realDraft || (liveData?.draft?.policy?policyRules(liveData.draft.policy):{...policyRules(liveData?.policy || {direction:'BUY_ENTROPY',entry_net_bps:'4',exit_residual_bps:'2',order_usd:'11',max_inventory_usd:'11',max_unhedged_usd:'11',entry_wait_seconds:3600,max_loss_usd:'.25',slippage_bps:'1'}),direction:el('direction').value}));
   }else if(previousMode==='REAL_AUTO'){realDraft=formRules();if(paperDraft)fillRules(paperDraft);}
-  previousMode=el('run_mode').value;previewLive();controls();updateAsset();
+  previousMode=el('run_mode').value;previewLive();controls();updateAsset();renderStatusCards();
 }
 el('run_mode').addEventListener('change',modeChanged);
 for(const name of ['direction','strategy',...numericFields])el(name).addEventListener('input',previewLive);
@@ -287,5 +320,5 @@ el("symbol").addEventListener("change",() => {
 });
 el("zone").addEventListener("change",() => {draw();loadMarket();loadInventory();refresh().catch(() => {});});
 window.addEventListener("resize",draw);
-async function poll() {try{await refresh();}catch(error){el("error").textContent="工作台连接中断；库存与执行状态未核验。";document.querySelectorAll("[data-action],#create").forEach(b=>b.disabled=true);}finally{setTimeout(poll,2000);}}
+async function poll() {try{await refresh();}catch(error){renderStatusCards(true);el("error").textContent="工作台连接中断；库存与执行状态未核验。";document.querySelectorAll("[data-action],#create").forEach(b=>b.disabled=true);}finally{setTimeout(poll,2000);}}
 controls();poll();loadAssets();setInterval(loadMarket,45000);setInterval(loadInventory,5000);

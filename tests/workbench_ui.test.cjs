@@ -223,3 +223,61 @@ test('read retry and terminal cause are visible without authorizing another sess
   assert.match(el('live-status').textContent,/用户请求停止/);
   assert.equal(requests.filter(r=>r.url==='/api/live/start').length,0);
 });
+
+test('real waiting cards override empty PAPER state and show verified zero positions',async()=>{
+  const {el,live,context,requests}=await setup();
+  live.active={id:'live-waiting',state:'WAITING',worker_running:true,policy:{direction:'SELL_ENTROPY'},orders:[],fills:[],events:[],cycle:{entry_used:false,observation:{positions:{entropy:'0',lighter:'0'},positions_match:true,evidence_errors:[],observed_at:Date.now()/1000}}};
+  live.sessions=[live.active];await vm.runInContext('refresh()',context);
+  assert.equal(el('state').textContent,'等待开仓条件');
+  assert.match(el('session-id').textContent,/SNDK · 实盘/);
+  assert.equal(el('execution-inventory').textContent,'已核验空仓');
+  assert.equal(el('execution-fills').textContent,'尚未下单');
+  assert.equal(el('execution-state').textContent,'条件满足可开仓');
+  await vm.runInContext('refresh()',context);
+  assert.equal(el('state').textContent,'等待开仓条件');
+  assert.equal(requests.filter(r=>r.url==='/api/live/start').length,0);
+});
+
+test('partial quantity fills without finance evidence are not displayed as no fills',async()=>{
+  const {el,live,context}=await setup();
+  live.active={id:'partial-fill',state:'RECOVERY_REQUIRED',worker_running:true,policy:{direction:'SELL_ENTROPY'},orders:[{id:'leg',venue:'entropy',filled:'.01'}],fills:[],events:[],cycle:{entry_used:true,entry_disabled:true,reason:'PENDING_OR_UNKNOWN_NO_NEW_ENTRY',observation:{positions:{entropy:'-.01',lighter:'0'},positions_match:true,evidence_errors:[],observed_at:Date.now()/1000}}};
+  await vm.runInContext('refresh()',context);
+  assert.equal(el('state').textContent,'异常待核验');
+  assert.equal(el('execution-fills').textContent,'已成交 · 财务待核验');
+  assert.match(el('execution-fills-detail').textContent,/1 条订单记录/);
+  assert.equal(el('execution-state').textContent,'禁止新开仓');
+  assert.equal(el('execution-inventory').textContent,'已核验持仓');
+});
+
+test('stale or mismatched inventory never shows verified flat; stopped worker never shows running',async()=>{
+  const {el,live,context}=await setup();
+  live.active={id:'stale',state:'MANAGING',worker_running:false,policy:{direction:'SELL_ENTROPY'},orders:[],fills:[],events:[],cycle:{entry_used:true,observation:{positions:{entropy:'0',lighter:'0'},positions_match:true,observed_at:1}}};
+  await vm.runInContext('refresh()',context);
+  assert.equal(el('state').textContent,'待恢复 / 后台未运行');
+  assert.match(el('execution-inventory').textContent,/已过期/);
+  live.active.cycle.observation.observed_at=Date.now()/1000;
+  live.active.cycle.observation.evidence_errors=['unverified'];
+  await vm.runInContext('refresh()',context);
+  assert.doesNotMatch(el('execution-inventory').textContent,/已核验空仓/);
+});
+
+test('live API failure clears last healthy status cards without implying flat or stopped',async()=>{
+  const {el,live,context,overrides}=await setup();
+  live.active={id:'running',state:'WAITING',worker_running:true,policy:{direction:'SELL_ENTROPY'},orders:[],fills:[],events:[],cycle:{entry_used:false}};
+  await vm.runInContext('refresh()',context);
+  overrides.set('/api/live',()=>{throw Error('offline');});
+  await vm.runInContext('refresh()',context);
+  for(const id of ['state','execution-inventory','execution-fills','execution-state'])assert.equal(el(id).textContent,'状态未知');
+  assert.match(el('execution-detail').textContent,/可能仍在执行/);
+});
+
+test('terminal real session stays visible in real mode but does not overwrite PAPER mode',async()=>{
+  const {el,live,context}=await setup();
+  live.sessions=[{id:'ended',state:'EXPIRED',worker_running:false,policy:{direction:'SELL_ENTROPY'},orders:[],fills:[],events:[],cycle:{entry_used:false}}];
+  el('run_mode').value='REAL_AUTO';
+  await vm.runInContext('refresh()',context);
+  assert.equal(el('state').textContent,'本轮已停止');
+  el('run_mode').value='OBSERVATION';el('run_mode').fire('change');await tick();
+  assert.equal(el('state').textContent,'未运行');
+  assert.equal(el('execution-state').textContent,'观察 / 模拟');
+});
