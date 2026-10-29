@@ -59,3 +59,11 @@ def test_failed_funding_never_returns_a_tradeable_snapshot(monkeypatch):
     async def funds(*args):raise RecoveryRequired('synthetic missing funding evidence')
     monkeypatch.setattr('entropy_arb.live_check.entropy_available',funds)
     with pytest.raises(RecoveryRequired):asyncio.run(observe(Rest(),ACCOUNTS,RULES))
+
+
+def test_inspection_does_not_scan_or_credit_shared_collateral(monkeypatch):
+    async def funds(*args):pytest.fail('inspection must not scan all DEX collateral')
+    monkeypatch.setattr('entropy_arb.live_check.entropy_available',funds)
+    snapshots,_=asyncio.run(observe(Rest(),ACCOUNTS,RULES,inspection_only=True))
+    assert snapshots['entropy'].position==0 and not snapshots['entropy'].open_orders
+    assert snapshots['entropy'].available==0

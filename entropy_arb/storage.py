@@ -21,7 +21,7 @@ class RecoveryRequired(RuntimeError): pass
 class ObservationUnavailable(RecoveryRequired):
     """Retryable read failure, never an order submission result."""
     def __init__(self, code):
-        if code not in ('OBSERVATION_WINDOW_TOO_WIDE','READ_NETWORK_UNAVAILABLE'):
+        if code not in ('OBSERVATION_WINDOW_TOO_WIDE','READ_NETWORK_UNAVAILABLE','READ_RATE_LIMITED'):
             raise ValueError('unknown observation failure code')
         self.code=code
         super().__init__(code)

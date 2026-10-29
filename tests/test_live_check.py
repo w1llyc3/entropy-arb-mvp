@@ -149,6 +149,26 @@ def test_auto_inspect_projects_exchange_quantity_and_known_fees(runtime):
     asyncio.run(workflow())
 
 
+def test_inspection_skips_funding_but_preflight_prepare_and_send_require_it(runtime,monkeypatch):
+    state,args,_=runtime
+    import entropy_arb.live_check as module
+    original=module.entropy_available
+    async def unavailable(*a,**kw):raise RecoveryRequired('synthetic collateral unavailable')
+    async def workflow():
+        monkeypatch.setattr(module,'entropy_available',unavailable)
+        view=await run(args('auto-inspect'))
+        assert view['collateral_verified'] is False and not view['operations']
+        with pytest.raises(RecoveryRequired,match='collateral unavailable'):await run(args('preflight'))
+        with pytest.raises(RecoveryRequired,match='collateral unavailable'):
+            await run(args('prepare',key='blocked',qty='.01',buy='entropy',price_entropy='1600',price_lighter='1599'))
+        monkeypatch.setattr(module,'entropy_available',original)
+        plan=await run(args('prepare',key='valid',qty='.01',buy='entropy',price_entropy='1600',price_lighter='1599'))
+        monkeypatch.setattr(module,'entropy_available',unavailable)
+        with pytest.raises(RecoveryRequired,match='collateral unavailable'):await run(args('send',operation=plan['operation']['id']))
+        assert state['sends']==0
+    asyncio.run(workflow())
+
+
 def test_attended_send_passes_frozen_policy_to_gate_before_signing(runtime,monkeypatch):
     from entropy_arb.auto_single_cycle import policy_from_rules,policy_hash
     state,args,_=runtime

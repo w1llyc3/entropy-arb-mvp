@@ -116,7 +116,10 @@ async def entropy_available(rest,user,io_state=None):
         raise RecoveryRequired('unified collateral coverage incomplete; no guessed funds') from None
 
 
-async def observe(rest,accounts,rules):
+async def observe(rest,accounts,rules,*,inspection_only=False):
+    # Quantity/order monitoring cannot authorize funding. A zero lower bound
+    # prevents these snapshots from ever crediting unverified entry headroom.
+    async def no_funding_credit():return D(0)
     started=time.time()
     hl,orders,account,active,hlbook,lbook,entropy_funds=await asyncio.gather(
         rest.info(dict(type='clearinghouseState',user=accounts['entropy'],dex='io')),
@@ -125,7 +128,7 @@ async def observe(rest,accounts,rules):
         rest.lighter('accountActiveOrders',dict(account_index=int(accounts['lighter']),market_id=rules['lighter'].market_id)),
         rest.info(dict(type='l2Book',coin='io:SNDK')),
         rest.lighter('orderBookOrders',dict(market_id=rules['lighter'].market_id,limit=100)),
-        entropy_available(rest,accounts['entropy']))
+        no_funding_credit() if inspection_only else entropy_available(rest,accounts['entropy']))
     elapsed=time.time()-started
     if not 0<=elapsed<float('inf'): raise RecoveryRequired('invalid observation clock')
     if elapsed>5: raise ObservationUnavailable('OBSERVATION_WINDOW_TOO_WIDE')
@@ -416,7 +419,7 @@ async def run(args):
                     settlement_verified=False,automatic_live_enabled=False)
             if args.command=='auto-inspect':
                 errors=await refresh_orders(ledger,adapters,quantity_only=True)
-                snapshots,_=await observe(rest,accounts,rules)
+                snapshots,_=await observe(rest,accounts,rules,inspection_only=True)
                 operations=ledger.all_operations()
                 expected={n:D(0) for n in accounts}
                 fees_complete=True;cash=D(0)
@@ -428,7 +431,7 @@ async def run(args):
                             fees_complete=False
                         for f in ledger.db.execute('SELECT qty,price,fee FROM fills WHERE leg_id=?',(leg['id'],)):
                             cash+=D(f['qty'])*D(f['price'])*(-1 if leg['is_buy'] else 1)-D(f['fee'])
-                return dict(operations=operations,evidence_errors=errors,terminal_states=sorted(TERMINAL),
+                return dict(operations=operations,evidence_errors=errors,terminal_states=sorted(TERMINAL),collateral_verified=False,
                     positions={n:str(s.position) for n,s in snapshots.items()},
                     positions_match=all(s.position==expected[n] for n,s in snapshots.items()),
                     outstanding_orders=any(s.open_orders for s in snapshots.values()),

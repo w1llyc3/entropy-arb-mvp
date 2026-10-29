@@ -30,6 +30,30 @@ from .storage import RecoveryRequired,ObservationUnavailable
 ROOT=Path(__file__).resolve().parents[1]
 
 
+def command_error_code(exc):
+    # Never persist arbitrary SDK/HTTP exception messages or credential-bearing
+    # arguments. Known local guard messages map to fixed reviewable codes.
+    known={
+        'unified collateral coverage incomplete; no guessed funds':'UNIFIED_COLLATERAL_INCOMPLETE',
+        'unsupported HL account mode; no guessed collateral':'ACCOUNT_MODE_UNSUPPORTED',
+        'invalid observation clock':'OBSERVATION_CLOCK_INVALID',
+        'empty or crossed book':'BOOK_EMPTY_OR_CROSSED',
+        'invalid book level':'BOOK_LEVEL_INVALID',
+        'Lighter open order coverage incomplete':'OPEN_ORDER_COVERAGE_INCOMPLETE',
+        'pending account orders':'ACCOUNT_ORDERS_PENDING',
+        'Lighter account identity mismatch':'ACCOUNT_IDENTITY_MISMATCH',
+        'SNDK unavailable':'MARKET_UNAVAILABLE',
+        'ambiguous SNDK catalog':'MARKET_IDENTITY_AMBIGUOUS',
+    }
+    if isinstance(exc,ObservationUnavailable):return exc.code
+    if isinstance(exc,ExchangeReadError) and type(exc.status) is int:return 'READ_HTTP_'+str(exc.status)
+    if type(exc) is RecoveryRequired and str(exc)=='unified collateral coverage incomplete; no guessed funds' and type(exc.__context__) is ValueError:
+        detail={'domain changed':'UNIFIED_COLLATERAL_DOMAIN_CHANGED','stale':'UNIFIED_COLLATERAL_STALE'}
+        if str(exc.__context__) in detail:return detail[str(exc.__context__)]
+    if type(exc) is RecoveryRequired and str(exc) in known:return known[str(exc)]
+    return 'COMMAND_ERROR_'+type(exc).__name__
+
+
 def validate_scope(operation,direction='SELL_ENTROPY',policy=None):
     """Run again inside send, before transaction signer construction."""
     p=normalize_policy(policy if policy is not None else policy_for(direction));direction=p['direction']
@@ -100,7 +124,8 @@ class RealBackend:
         except ExchangeReadError as exc:
             # Only retry classified failures of this query-only operation.
             # Auth, schema, account and submission errors remain fail-closed.
-            if exc.status in (408,429,500,502,503,504) or (exc.status is None and exc.category in (
+            if exc.status==429:raise ObservationUnavailable('READ_RATE_LIMITED') from None
+            if exc.status in (408,500,502,503,504) or (exc.status is None and exc.category in (
                 'TimeoutError','ServerTimeoutError','ConnectionTimeoutError','SocketTimeoutError',
                 'ClientConnectorError','ClientConnectionResetError','ServerDisconnectedError')):
                 raise ObservationUnavailable('READ_NETWORK_UNAVAILABLE') from None
@@ -209,7 +234,7 @@ async def run(args):
                 if (state/'STOP').exists():controller.stop()
                 try:result=await controller.tick()
                 except Exception as exc:
-                    controller.stop('COMMAND_ERROR_'+type(exc).__name__)
+                    controller.stop(command_error_code(exc))
                     result=journal.load()
                 if result['state'] in ('DONE','EXPIRED'):return dict(session=result,automatic_reentry=False)
                 await asyncio.sleep(1)

@@ -168,6 +168,9 @@ class SingleCycle:
         if s.get('policy_hash')!=self.policy_hash or s.get('policy')!=self.policy:
             raise RecoveryRequired('session policy changed')
         if s["state"] in ("DONE","EXPIRED"):return s
+        # The runner still checks STOP and continuity every second while waiting.
+        # Do not extend the session deadline or use a cached account observation.
+        if not s['entry_used'] and not s['entry_disabled'] and self.now()<min(s.get('next_read_at',0),s['deadline']):return s
         try:view=await self.backend.inspect()
         except ObservationUnavailable as exc:
             s['last_read_error']=exc.code
@@ -175,6 +178,8 @@ class SingleCycle:
             s['read_failures']=s.get('read_failures',0)+1
             # Never reset a consumed entry budget, recovery/stop flag or deadline.
             if not s['entry_used'] and not s['entry_disabled'] and self.now()<s['deadline'] and s['state'] in ('WAITING','WAITING_EVIDENCE'):
+                s['consecutive_read_failures']=s.get('consecutive_read_failures',0)+1
+                s['next_read_at']=self.now()+min(30,2**min(5,s['consecutive_read_failures']-1))
                 s.update(state='WAITING_EVIDENCE',reason=exc.code)
                 self.journal.save(s,'READ_RETRY_NO_ORDER');return s
             s.update(state='RECOVERY_REQUIRED',entry_disabled=True,reason=exc.code)
@@ -195,6 +200,7 @@ class SingleCycle:
             self.journal.save(s,"EXCHANGE_EVIDENCE_BLOCKED");return s
         if s['state']=='WAITING_EVIDENCE' and not s['entry_disabled'] and not s['entry_used']:
             s.update(state='WAITING',reason=None)
+            s.pop('next_read_at',None);s['consecutive_read_failures']=0
             self.journal.save(s,'READ_RECOVERED_FRESH_EVIDENCE')
         pending=[leg for op in operations for leg in op["legs"] if leg["outcome"] not in view["terminal_states"]]
         if pending:

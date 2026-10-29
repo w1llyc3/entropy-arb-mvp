@@ -83,6 +83,7 @@ def test_four_slow_reads_do_not_consume_budget_then_fresh_signal_opens_once(cycl
         assert s['state']=='WAITING_EVIDENCE' and not s['entry_disabled'] and not s['entry_used']
         assert not b.sent and not b.view['operations'] and s['deadline']==deadline
     b.inspect=original
+    t[0]=j.load()['next_read_at']
     b.view['quotes_valid']=False
     asyncio.run(c.tick());assert not b.sent
     b.view['quotes_valid']=True
@@ -122,7 +123,7 @@ def test_read_failure_after_submission_keeps_budget_and_queries_unknown(cycle):
 def test_fresh_read_after_wait_still_requires_clean_account_and_ledger(cycle,fault):
     c,b,j,t=cycle;original=b.inspect
     async def unavailable():raise ObservationUnavailable('OBSERVATION_WINDOW_TOO_WIDE')
-    b.inspect=unavailable;asyncio.run(c.tick());b.inspect=original
+    b.inspect=unavailable;asyncio.run(c.tick());b.inspect=original;t[0]=j.load()['next_read_at']
     if fault=='foreign':b.view['operations']=[dict(id='foreign')]
     elif fault=='position':b.view['positions_match']=False
     else:b.view['evidence_errors']=['unverified']
@@ -136,6 +137,41 @@ def test_non_transient_read_error_is_not_retried_as_waiting(cycle):
     b.inspect=invalid
     with pytest.raises(RecoveryRequired):asyncio.run(c.tick())
     assert not b.sent and not j.load().get('read_failures')
+
+
+def test_rate_limit_backoff_is_bounded_and_never_uses_cached_evidence(cycle):
+    c,b,j,t=cycle;original=b.inspect;reads=[]
+    async def unavailable():
+        reads.append(t[0]);raise ObservationUnavailable('READ_RATE_LIMITED')
+    b.inspect=unavailable;deadline=j.load()['deadline']
+    for delay in (1,2,4,8,16,30,30):
+        asyncio.run(c.tick())
+        s=j.load();assert s['next_read_at']-t[0]==delay and s['deadline']==deadline
+        count=len(reads);t[0]+=delay-.1
+        asyncio.run(c.tick());assert len(reads)==count and not b.sent
+        t[0]=s['next_read_at']
+    b.inspect=original;asyncio.run(c.tick())
+    assert b.sent==['entry'] and j.load()['consecutive_read_failures']==0
+
+
+def test_stop_is_honored_during_read_backoff(cycle):
+    c,b,j,t=cycle;original=b.inspect
+    async def unavailable():raise ObservationUnavailable('READ_RATE_LIMITED')
+    b.inspect=unavailable;asyncio.run(c.tick());b.inspect=original
+    c.stop();s=asyncio.run(c.tick())
+    assert s['state']=='EXPIRED' and s['termination_reason']=='OPERATOR_STOP' and not b.sent
+
+
+def test_error_codes_preserve_local_cause_without_echoing_unknown_messages():
+    from entropy_arb.auto_live import command_error_code
+    assert command_error_code(RecoveryRequired('unified collateral coverage incomplete; no guessed funds'))=='UNIFIED_COLLATERAL_INCOMPLETE'
+    assert command_error_code(ObservationUnavailable('READ_RATE_LIMITED'))=='READ_RATE_LIMITED'
+    assert command_error_code(RecoveryRequired('untrusted-secret=do-not-log'))=='COMMAND_ERROR_RecoveryRequired'
+    error=RecoveryRequired('unified collateral coverage incomplete; no guessed funds')
+    error.__context__=ValueError('domain changed')
+    assert command_error_code(error)=='UNIFIED_COLLATERAL_DOMAIN_CHANGED'
+    error.__context__=ValueError('untrusted-secret=do-not-log')
+    assert command_error_code(error)=='UNIFIED_COLLATERAL_INCOMPLETE'
 
 
 def test_original_stop_cause_survives_flat_and_journal_reopen(cycle):

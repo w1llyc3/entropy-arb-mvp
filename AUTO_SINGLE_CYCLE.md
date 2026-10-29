@@ -222,3 +222,21 @@ New audit rows retain sanitized reason codes. Terminal snapshots retain
 `termination_reason` and the first `stop_reason`, separately from the final flat
 confirmation. Existing audit rows without details remain readable; the original
 causes of old sessions cannot be reconstructed retrospectively.
+
+## Quantity monitoring and funding admission (2026-10-30)
+
+`auto-inspect` queries current SNDK positions, open orders, known execution IDs and
+market books without scanning every DEX for available collateral on each tick.
+Its result explicitly has `collateral_verified=false`; the internal Entropy
+snapshot credits zero headroom. It cannot authorize an order or supply a cached
+funding balance. Startup preflight, entry preparation and send-time checks retain
+the full unified collateral scan and all shared-margin reservations.
+
+Before entry, consecutive transient read failures use a 1/2/4/8/16/30-second
+query backoff, capped at 30 seconds and reset only after verified account recovery.
+The runner still checks STOP and clock continuity each second. No entry deadline
+is extended. HTTP 429 is identified separately; malformed/authentication/identity
+evidence remains fail-closed. Existing inventory recovery is not delayed by this
+pre-entry backoff. Known local recovery errors retain fixed diagnostic codes,
+including changed collateral domain and stale collateral; arbitrary SDK exception
+messages are never persisted. Historical generic errors cannot be reconstructed.
