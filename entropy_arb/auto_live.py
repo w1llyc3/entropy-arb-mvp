@@ -58,7 +58,7 @@ def validate_entry_market(operation,books,direction='SELL_ENTROPY',policy=None):
     p=normalize_policy(policy if policy is not None else policy_for(direction));direction=p['direction']
     sell,buy=('lighter','entropy') if direction=='BUY_ENTROPY' else ('entropy','lighter')
     bid=max(p for p,q in books[sell][0]);ask=min(p for p,q in books[buy][1])
-    if (bid/ask-1)*10000<D(p['entry_net_bps'])+D(p['cost_buffer_bps']):raise RecoveryRequired('entry signal disappeared before send')
+    if p.get('execution_mode')!='MANUAL' and (bid/ask-1)*10000<D(p['entry_net_bps'])+D(p['cost_buffer_bps']):raise RecoveryRequired('entry signal disappeared before send')
     slip=D(p['slippage_bps'])/10000
     for leg in operation['legs']:
         bid,ask=books[leg['venue']]
