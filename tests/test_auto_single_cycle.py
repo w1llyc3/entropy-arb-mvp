@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from entropy_arb.auto_single_cycle import CycleJournal,SingleCycle,policy_from_rules
+from entropy_arb.auto_single_cycle import CycleJournal,SingleCycle
 from entropy_arb.auto_live import run,validate_scope,validate_entry_market,limits
 from entropy_arb.storage import RecoveryRequired
 
@@ -71,58 +71,33 @@ def test_once_authorized_entry_and_exit_need_no_per_order_confirmation(cycle):
     with pytest.raises(RecoveryRequired):c.authorize(live_enabled=True)
 
 
-def test_manual_cycle_opens_without_signal_waits_for_close_and_replays_safely(tmp_path):
-    policy=policy_from_rules({'run_mode':'REAL_MANUAL'})
-    j=CycleJournal(tmp_path/'cycle.sqlite'); b=Backend(); c=SingleCycle(j,b,policy=policy)
-    c.authorize(live_enabled=True)
+def test_stop_while_waiting_does_not_open_even_if_signal_arrives(cycle):
+    c,b,j,t=cycle
+    c.stop('OPERATOR_STOP');c.stop('OPERATOR_STOP')
+    assert asyncio.run(c.tick())['state']=='EXPIRED'
+    assert b.sent==[] and j.load()['entry_disabled']
+
+
+def test_stop_with_owned_inventory_reduces_once(cycle):
+    c,b,j,t=cycle
     async def workflow():
-        b.view['entropy_bid']='99.90'  # negative entry edge
-        await asyncio.gather(c.tick(),c.tick())
-        assert b.sent==['entry']
-        # Even when the automatic exit signal is met, wait for operator close.
-        b.view.update(entropy_bid='100',entropy_ask='100.001',lighter_bid='100',lighter_ask='100.01')
-        await c.tick();assert b.sent==['entry']
-        c.stop('OPERATOR_CLOSE');c.stop('OPERATOR_CLOSE')
-        await c.tick();assert b.sent==['entry','exit1']
-        assert (await c.tick())['state']=='DONE'
-        await c.tick();assert len(b.sent)==2
-    try:asyncio.run(workflow())
-    finally:j.close()
+        await c.tick()
+        c.stop('OPERATOR_STOP');c.stop('OPERATOR_STOP')
+        await c.tick();await c.tick()
+        assert b.sent==['entry','exit1'] and j.load()['state']=='DONE'
+    asyncio.run(workflow())
 
 
-def test_manual_mode_still_checks_slippage_and_risk(cycle):
-    p=policy_from_rules({'run_mode':'REAL_MANUAL'})
-    op=entry();books=dict(entropy=([(D('99.9'),D(1))],[(D('100'),D(1))]),
-        lighter=([(D('100'),D(1))],[(D('100.1'),D(1))]))
-    op['legs'][0]['limit_px']='99.9';op['legs'][1]['limit_px']='100.1'
-    validate_entry_market(op,books,policy=p)
-    op['legs'][1]['limit_px']='101'
-    with pytest.raises(RecoveryRequired):validate_entry_market(op,books,policy=p)
-
-
-@pytest.mark.parametrize('fault',['stale','unknown','restart','unknown_fee','imbalance'])
-def test_manual_cycle_retains_safety_on_failure(tmp_path,fault):
-    policy=policy_from_rules({'run_mode':'REAL_MANUAL'})
-    j=CycleJournal(tmp_path/'cycle.sqlite');b=Backend();c=SingleCycle(j,b,policy=policy)
-    c.authorize(live_enabled=True)
+def test_stop_with_unknown_order_does_not_open_or_blindly_reduce(cycle):
+    c,b,j,t=cycle
     async def workflow():
-        if fault=='stale':
-            b.view['quotes_valid']=False
-            await c.tick();assert b.sent==[]
-            return
-        await c.tick();assert b.sent==['entry']
-        if fault=='unknown':
-            b.view['operations'][0]['legs'][0]['outcome']='unknown'
-            await c.tick();assert b.sent==['entry'] and j.load()['entry_disabled']
-        elif fault=='restart':
-            recovered=SingleCycle(j,b,policy=policy);recovered.recover()
-            await recovered.tick();assert b.sent==['entry','exit1']
-        else:
-            if fault=='unknown_fee':b.view['pnl_before_funding']=None
-            else:b.view['positions']['lighter']='.05'
-            await c.tick();assert b.sent==['entry','exit1']
-    try:asyncio.run(workflow())
-    finally:j.close()
+        await c.tick()
+        b.view['operations'][0]['legs'][0]['outcome']='unknown'
+        c.stop('OPERATOR_STOP')
+        result=await c.tick()
+        assert result['state']=='RECOVERY_REQUIRED' and result['entry_disabled']
+        assert b.sent==['entry'] and b.canceled==['entropy']
+    asyncio.run(workflow())
 
 
 @pytest.mark.parametrize('fault',['stale','below_signal','external_position','read_error'])

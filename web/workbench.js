@@ -13,7 +13,7 @@ const numericFields=['entry_bps','exit_bps','order_usd','max_inventory_usd','max
 function formRules(){const r={symbol:selectedSymbol(),run_mode:el('run_mode').value,strategy:el('strategy').value,direction:el('direction').value};for(const k of numericFields)r[k]=Number(el(k).value);return r;}
 function fillRules(r){for(const k of [...numericFields,'direction','strategy'])if(r[k]!=null)el(k).value=String(r[k]);}
 function policyRules(p){return {direction:p.direction,strategy:'SPREAD',entry_bps:p.entry_net_bps,exit_bps:p.exit_residual_bps,order_usd:p.order_usd,max_inventory_usd:p.max_inventory_usd,max_unhedged_usd:p.max_unhedged_usd,duration_minutes:p.entry_wait_seconds/60,max_loss_usd:p.max_loss_usd,slippage_bps:p.slippage_bps,fee_entropy_bps:p.cost_estimates?.fee_entropy_bps??'.9',fee_lighter_bps:p.cost_estimates?.fee_lighter_bps??'0',funding_buffer_bps:p.cost_estimates?.funding_buffer_bps??'1'};}
-const realMode=()=>['REAL_AUTO','REAL_MANUAL'].includes(el('run_mode').value);
+const realMode=()=>el('run_mode').value==='REAL_AUTO';
 const zone = () => el("zone").value;
 const selectedSymbol = () => el("symbol").value;
 const sessionSymbol = session => session.rules.symbol || "SNDK";
@@ -40,8 +40,8 @@ function controls() {
   const direction=realMode() && liveData?.active ? liveData.active.policy.direction : el('direction').value;
   el('live-direction').textContent=`${liveData?.active?'本轮已冻结':'待启动方向'}：${direction==='BUY_ENTROPY'?'买 Entropy / 卖 Lighter':'卖 Entropy / 买 Lighter'}。实盘按校验通过的整组参数执行，启动后冻结。`;
   el('live-start').disabled=liveBusy || !realMode() || !savedLive() || selectedSymbol()!=='SNDK' || !!active || !!liveData?.active || !liveData?.readiness?.ready;
-  el('live-start').textContent=el('run_mode').value==='REAL_MANUAL'?'确认并立即开仓':'授权并启动实盘单轮';
-  el('live-stop').textContent=liveData?.active?.policy?.execution_mode==='MANUAL'?'请求平仓并停止':'停止开仓并收尾库存';
+  el('live-start').textContent='授权并启动实盘单轮';
+  el('live-stop').textContent='停止并请求平仓';
   el('live-draft-status').textContent=liveData?.active?'实盘 Session 已启动，参数已冻结':savedLive()?`实盘参数已保存 · v${liveData.draft.version} · ${fmt(liveData.draft.updated)}；保存不等于启动下单。`:liveData?.draft?.version?'表单与已保存参数不同，请保存本次修改。':'实盘参数尚未保存；请点击左侧「保存实盘参数」。';
   el('live-stop').disabled=liveBusy || !liveData?.active;
   el('live-resume').disabled=liveBusy || !liveData?.active || liveData.active.worker_running || !liveData.active.cycle;
@@ -219,7 +219,6 @@ async function loadLive() {
 async function liveCommand(action) {
   if(liveBusy)return;
   if(action==='start' && (!realMode() || !savedLive() || selectedSymbol()!=='SNDK' || active || liveData?.active || !liveData?.readiness.ready))return;
-  if(action==='start' && el('run_mode').value==='REAL_MANUAL' && !confirm('将立即尝试真实开仓，不等待价差达到目标。两腿每腿最多 $11；可能出现单腿成交或亏损。确认继续？'))return;
   const current=liveData?.active;if(action!=='start' && !current)return;
   liveBusy=true;controls();el('error').textContent='';
   const rules=formRules(),signature=JSON.stringify(rules);
@@ -249,7 +248,7 @@ async function saveLiveDraft(){
   }catch(error){el('error').textContent=error.message;}
   finally{await loadLive();liveBusy=false;controls();}
 }
-function renderLivePolicy(p,frozen=false){el('live-policy').textContent=`${frozen?'本轮实际参数（已冻结）':'后台校验后的待启动参数'}：${p.execution_mode==='MANUAL'?'点击立即尝试开仓，手动请求平仓；风险、期限或费用未知仍可能自动减仓':`净开仓 ≥${p.entry_net_bps} bps；退出剩余价差 ≤${p.exit_residual_bps} bps`}；成本预留 ${p.cost_buffer_bps} bps；每腿 $${p.order_usd}；库存 $${p.max_inventory_usd} / 腿；未对冲上限 $${p.max_unhedged_usd}；时长 ${p.entry_wait_seconds/60} 分钟；亏损 $${p.max_loss_usd} 触发减仓；每腿限价滑点 ${p.slippage_bps} bps。`;
+function renderLivePolicy(p,frozen=false){el('live-policy').textContent=`${frozen?'本轮实际参数（已冻结）':'后台校验后的待启动参数'}：净开仓 ≥${p.entry_net_bps} bps；退出剩余价差 ≤${p.exit_residual_bps} bps；成本预留 ${p.cost_buffer_bps} bps；每腿 $${p.order_usd}；库存 $${p.max_inventory_usd} / 腿；未对冲上限 $${p.max_unhedged_usd}；时长 ${p.entry_wait_seconds/60} 分钟；亏损 $${p.max_loss_usd} 触发减仓；每腿限价滑点 ${p.slippage_bps} bps。`;
 }
 async function previewLive(){
   const request=++previewRequest;livePreview=null;controls();
@@ -261,9 +260,9 @@ async function previewLive(){
 }
 function modeChanged(){
   if(realMode()){
-    if(!['REAL_AUTO','REAL_MANUAL'].includes(previousMode))paperDraft=formRules();
+    if(previousMode!=='REAL_AUTO')paperDraft=formRules();
     if(!liveData?.active)fillRules(realDraft || (liveData?.draft?.policy?policyRules(liveData.draft.policy):{...policyRules(liveData?.policy || {direction:'BUY_ENTROPY',entry_net_bps:'4',exit_residual_bps:'2',order_usd:'11',max_inventory_usd:'11',max_unhedged_usd:'11',entry_wait_seconds:3600,max_loss_usd:'.25',slippage_bps:'1'}),direction:el('direction').value}));
-  }else if(['REAL_AUTO','REAL_MANUAL'].includes(previousMode)){realDraft=formRules();if(paperDraft)fillRules(paperDraft);}
+  }else if(previousMode==='REAL_AUTO'){realDraft=formRules();if(paperDraft)fillRules(paperDraft);}
   previousMode=el('run_mode').value;previewLive();controls();updateAsset();
 }
 el('run_mode').addEventListener('change',modeChanged);

@@ -29,10 +29,9 @@ def policy_hash(policy):
 
 def normalize_policy(value):
     """Canonical frozen inputs; editable thresholds never lift the $11 hard cap."""
-    if not isinstance(value,dict) or set(value)-set(POLICY)-{'cost_estimates','execution_mode'} or set(POLICY)-set(value):
+    if not isinstance(value,dict) or set(value)-set(POLICY)-{'cost_estimates'} or set(POLICY)-set(value):
         raise RecoveryRequired('invalid real policy fields')
     p=dict(value);policy_for(p['direction'])
-    if 'execution_mode' in p and p['execution_mode']!='MANUAL':raise RecoveryRequired('invalid execution mode')
     if p['symbol']!='SNDK' or type(p['max_entries']) is not int or p['max_entries']!=1 or type(p['max_exits']) is not int or p['max_exits']!=4:
         raise RecoveryRequired('SNDK single-cycle policy required')
     bounds=dict(entry_net_bps=(0,10000),exit_residual_bps=(0,10000),order_usd=('.01',11),
@@ -70,10 +69,9 @@ def policy_from_rules(rules):
     allowed={'symbol','run_mode','strategy','direction','entry_bps','exit_bps','order_usd','max_inventory_usd',
         'max_unhedged_usd','duration_minutes','fee_entropy_bps','fee_lighter_bps','slippage_bps','funding_buffer_bps','max_loss_usd'}
     if not isinstance(rules,dict) or set(rules)-allowed:raise RecoveryRequired('unknown real rule fields')
-    if rules.get('symbol','SNDK')!='SNDK' or rules.get('strategy','SPREAD')!='SPREAD' or rules.get('run_mode','REAL_AUTO') not in ('REAL_AUTO','REAL_MANUAL'):
+    if rules.get('symbol','SNDK')!='SNDK' or rules.get('strategy','SPREAD')!='SPREAD' or rules.get('run_mode','REAL_AUTO')!='REAL_AUTO':
         raise RecoveryRequired('real SNDK spread session required')
     p=policy_for(rules.get('direction','SELL_ENTROPY'))
-    if rules.get('run_mode')=='REAL_MANUAL':p['execution_mode']='MANUAL'
     for src,dst in dict(entry_bps='entry_net_bps',exit_bps='exit_residual_bps',order_usd='order_usd',
         max_inventory_usd='max_inventory_usd',max_unhedged_usd='max_unhedged_usd',max_loss_usd='max_loss_usd',slippage_bps='slippage_bps').items():
         if src in rules:p[dst]=rules[src]
@@ -194,7 +192,7 @@ class SingleCycle:
             return s
         if not any(positions.values()):
             if s["entry_used"] or s["entry_disabled"] or self.now()>=s["deadline"]:return s
-            if self.policy.get('execution_mode')!='MANUAL' and entry-D(self.policy['cost_buffer_bps'])<D(self.policy['entry_net_bps']):return s
+            if entry-D(self.policy['cost_buffer_bps'])<D(self.policy['entry_net_bps']):return s
             # Commit lifetime budget before creating intent or invoking transport.
             s.update(entry_used=True,state="ENTRY_INTENT",reason=None)
             self.journal.save(s,"SINGLE_ENTRY_BUDGET_CONSUMED_BEFORE_SEND")
@@ -213,8 +211,7 @@ class SingleCycle:
         imbalanced=positions['entropy']+positions['lighter']!=0 or positions['entropy']*sign<0 or positions['lighter']*sign>0
         over_cap=any(abs(q)*D(str(view[v+('_ask' if q<0 else '_bid')]))>D(self.policy['max_inventory_usd']) for v,q in positions.items())
         unhedged=abs(positions['entropy']+positions['lighter'])*max(D(str(view[v+'_ask'])) for v in positions)>D(self.policy['max_unhedged_usd'])
-        target_exit=self.policy.get('execution_mode')!='MANUAL' and exit_edge<=D(self.policy['exit_residual_bps'])
-        reducing=s['entry_disabled'] or loss or imbalanced or over_cap or unhedged or target_exit or self.now()>=s['deadline']
+        reducing=s['entry_disabled'] or loss or imbalanced or over_cap or unhedged or exit_edge<=D(self.policy['exit_residual_bps']) or self.now()>=s['deadline']
         if reducing:
             if s["exit_count"]>=4:
                 s.update(state="RECOVERY_REQUIRED",entry_disabled=True,reason="EXIT_BUDGET_EXHAUSTED")
