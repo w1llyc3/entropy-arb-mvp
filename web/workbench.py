@@ -189,7 +189,8 @@ def create_app(*, state_dir=None, data_root=None, public_accounts=None, paper_fe
         if set(body)!={'rules'}:raise HTTPException(400,'rules required')
         try:
             policy=policy_from_rules(body['rules'])
-            return dict(policy=policy,policy_hash=policy_hash(policy),real_orders_sent=0)
+            return dict(policy=policy,policy_hash=policy_hash(policy),real_orders_sent=0,
+                readiness=app.state.live.readiness(policy))
         except RecoveryRequired as exc:raise HTTPException(400,str(exc)) from None
 
     @app.post('/api/live/draft')

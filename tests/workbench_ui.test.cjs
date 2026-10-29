@@ -34,7 +34,7 @@ async function setup() {
   const context=vm.createContext({
     document:{getElementById:el,createElement:()=>new Element(),querySelectorAll:()=>buttons},
     window:{devicePixelRatio:1,addEventListener(){}},
-    setTimeout(){},setInterval(){},crypto:{randomUUID:()=> 'offline-command-key'},
+    setTimeout(){},setInterval(){},confirm:()=>true,crypto:{randomUUID:()=> 'offline-command-key'},
     ChartTime:{format:ts=>String(ts)},
     fetch:async (url,options)=>{
       requests.push({url,body:options?.body ? JSON.parse(options.body) : null});
@@ -46,6 +46,7 @@ async function setup() {
       else if(url==='/api/live/preview'){
         const r=JSON.parse(options.body).rules;
         value={policy:{direction:r.direction,entry_net_bps:r.entry_bps,exit_residual_bps:r.exit_bps,order_usd:r.order_usd,max_inventory_usd:r.max_inventory_usd,max_unhedged_usd:r.max_unhedged_usd,entry_wait_seconds:r.duration_minutes*60,max_loss_usd:r.max_loss_usd,slippage_bps:r.slippage_bps,cost_buffer_bps:2*(r.fee_entropy_bps+r.fee_lighter_bps)+4*r.slippage_bps+r.funding_buffer_bps}};
+        if(r.supervision)value.policy.supervision=r.supervision;
         value.policy_hash=JSON.stringify(value.policy);lastPreview=value;
       }
       else if(url==='/api/live/draft'){live.draft={version:live.draft.version+1,policy:lastPreview.policy,policy_hash:lastPreview.policy_hash,updated:1};value=live.draft;}
@@ -188,4 +189,23 @@ test('real inventory and fees stay distinct, stale snapshot is labeled',async()=
   assert.equal(el('live-start').disabled,true);
   assert.equal(el('live-stop').disabled,false);
   assert.equal(el('create').disabled,true);
+});
+
+test('attended startup refreshes stale accounts and requires explicit confirmation',async()=>{
+  const {el,live,overrides,context,requests}=await setup();
+  live.readiness={ready:false,can_start_preflight:true,blockers:['fresh_readonly_check'],scope:'ATTENDED_AWAKE_SINGLE_CYCLE'};
+  el('run_mode').value='REAL_AUTO';el('run_mode').fire('change');await tick();
+  el('direction').value='SELL_ENTROPY';el('attended').checked=true;el('attended').fire('change');await tick();
+  await vm.runInContext('saveLiveDraft()',context);
+  assert.equal(el('live-start').disabled,false);
+  assert.match(el('live-readiness').textContent,/只读核验/);
+  assert.equal(live.draft.policy.supervision,'ATTENDED_AWAKE');
+  context.confirm=()=>false;
+  await vm.runInContext('liveCommand("start")',context);
+  assert.equal(requests.filter(r=>r.url==='/api/live/start').length,0);
+  context.confirm=()=>true;
+  overrides.set('/api/live/start',async()=>({id:'attended'}));
+  await vm.runInContext('liveCommand("start")',context);
+  const sent=requests.filter(r=>r.url==='/api/live/start');
+  assert.equal(sent.length,1);assert.equal(sent[0].body.rules.supervision,'ATTENDED_AWAKE');
 });

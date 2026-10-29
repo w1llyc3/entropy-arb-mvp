@@ -36,13 +36,17 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--env-file',required=True)
     parser.add_argument('--output',default=str(ROOT/'.web/prelive-validation/readonly.json'))
+    parser.add_argument('--state-dir',type=Path)
     args=parser.parse_args()
     # Do not expose SDK exception bodies, auth material, credentials or account rows.
     import logging
     logging.disable(logging.CRITICAL)
     try:
         output=read_artifact(ROOT,args.output)
-        result=asyncio.run(collect(args.env_file))
+        state=None
+        if args.state_dir is not None:
+            state=args.state_dir.resolve();state.relative_to((ROOT/'.web').resolve())
+        result=asyncio.run(collect(args.env_file,state_dir=state))
         output.parent.mkdir(parents=True,exist_ok=True)
         temporary=output.with_suffix('.tmp');temporary.write_text(json.dumps(result,indent=2),encoding='utf-8');temporary.replace(output)
         print(json.dumps(result))

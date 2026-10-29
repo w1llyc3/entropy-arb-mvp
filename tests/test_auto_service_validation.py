@@ -37,3 +37,10 @@ def test_no_real_sleep_is_inconclusive_never_passed(tmp_path):
     result=scenario(tmp_path/'observe','SELL_ENTROPY','none',observe_seconds=1)
     assert result['passed'] is False and result['real_windows_sleep_verified'] is False
     assert result['status']=='INCONCLUSIVE_NO_REAL_POWER_EVENT'
+
+
+def test_attended_scope_runs_actual_child_with_owned_exit(tmp_path):
+    result=scenario(tmp_path/'attended','SELL_ENTROPY','lost_ack',attended=True)
+    assert result['passed'] and result['positions_flat']
+    assert result['supervision']=='ATTENDED_AWAKE' and result['opening_submissions']==2
+    assert result['network_attempts']==0

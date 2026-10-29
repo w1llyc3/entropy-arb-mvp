@@ -351,6 +351,7 @@ async def run(args):
                         extra['manual_awake_only']=True
                     if getattr(args,'_auto_scope',None) is not None:
                         extra['readonly_path']=getattr(args,'_auto_readonly_path',None)
+                        extra['attended_policy']=auto_policy
                     require_manual_entry_evidence(ROOT,accounts=accounts,**extra)
             values=read_operator_env(args.env_file,secrets=True)
         if args.command=='abort-plan':

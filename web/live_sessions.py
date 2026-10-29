@@ -12,7 +12,7 @@ from entropy_arb.auto_single_cycle import POLICY,policy_for,normalize_policy,pol
 from entropy_arb.live_execution import LIVE_ACK
 from entropy_arb.live_transport import read_operator_env
 from entropy_arb.ownership import OwnerLock
-from entropy_arb.release_gate import require_manual_entry_evidence
+from entropy_arb.release_gate import entry_evidence
 from entropy_arb.workbench import SessionConflict
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -38,6 +38,8 @@ class LiveSessions:
         self.db.execute('CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY,key TEXT UNIQUE NOT NULL,created REAL NOT NULL)')
         if 'policy' not in {r[1] for r in self.db.execute('PRAGMA table_info(sessions)')}:
             self.db.execute('ALTER TABLE sessions ADD COLUMN policy TEXT')
+        if 'startup_readonly' not in {r[1] for r in self.db.execute('PRAGMA table_info(sessions)')}:
+            self.db.execute('ALTER TABLE sessions ADD COLUMN startup_readonly TEXT')
         self.db.execute('CREATE TABLE IF NOT EXISTS draft(id INTEGER PRIMARY KEY CHECK(id=1),version INTEGER NOT NULL,policy TEXT NOT NULL,updated REAL NOT NULL)')
         self.db.execute('CREATE TABLE IF NOT EXISTS draft_commands(key TEXT PRIMARY KEY,payload TEXT NOT NULL,result TEXT NOT NULL)')
 
@@ -45,7 +47,7 @@ class LiveSessions:
         # Workers intentionally survive closing/restarting the dashboard.
         self.db.close()
 
-    def readiness(self):
+    def readiness(self,policy=None,readonly_path=None):
         if self.gate:return self.gate()
         if not self.env_file:return dict(ready=False,blockers=['LIVE_ENV_NOT_CONFIGURED'])
         if not self.python.exists():return dict(ready=False,blockers=['PINNED_RUNTIME_MISSING'])
@@ -58,10 +60,35 @@ class LiveSessions:
             if subprocess.check_output(['git','status','--porcelain'],cwd=ROOT,text=True).strip():blockers.append('EXECUTION_CHECKOUT_NOT_CLEAN')
             accounts=dict(entropy=values.get('ENTROPY_HL_ACCOUNT','').lower(),lighter=values.get('LIGHTER_ACCOUNT_INDEX',''))
             accounts['lighter']=str(int(accounts['lighter']))
-            try:require_manual_entry_evidence(ROOT,accounts=accounts)
-            except Exception:blockers.append('SOURCE_SOAK_RESUME_OR_ACCOUNT_EVIDENCE_REQUIRED')
-            return dict(ready=not blockers,blockers=blockers)
+            evidence=None
+            try:
+                evidence=entry_evidence(ROOT,accounts=accounts,readonly_path=readonly_path,attended_policy=policy)
+                blockers.extend(evidence['blockers'])
+            except Exception:blockers.append('EVIDENCE_UNAVAILABLE')
+            refreshable={'readonly_current_source','fresh_readonly_check','same_account_domain',
+                'native_sdk','flat_accounts_and_zero_fee_policy','historical_execution_contract'}
+            hard=[b for b in blockers if b not in refreshable]
+            return dict(ready=not blockers,can_start_preflight=not hard,blockers=blockers,
+                preflight_required=True,checks=evidence['checks'] if evidence else {},
+                waived_checks=evidence['waived_checks'] if evidence else [],
+                scope=evidence['test_mode'] if evidence else 'UNVERIFIED',reviewed_commit=current)
         except Exception:return dict(ready=False,blockers=['PUBLIC_CONFIGURATION_UNAVAILABLE'])
+
+    def _refresh_readonly(self):
+        if self.gate:return None  # injected offline validation gate only
+        output=ROOT/'.web/prelive-validation'/('startup-'+uuid.uuid4().hex+'.json')
+        state=output.with_suffix('.state')
+        try:
+            result=subprocess.run([str(self.python),str(ROOT/'tools/prelive_readonly.py'),
+                '--env-file',str(self.env_file),'--output',str(output),'--state-dir',str(state)],
+                cwd=ROOT,capture_output=True,timeout=90,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+            if result.returncode or not output.exists():raise RuntimeError('read failed')
+        except Exception:
+            failure=output.with_name(output.stem+'-failure.json')
+            failure.write_text(json.dumps(dict(ok=False,observed_at=time.time(),real_orders_sent=0,
+                reason='STARTUP_READONLY_FAILED')),encoding='utf-8')
+            raise SessionConflict('startup read-only check failed; no worker launched; retry after checking network') from None
+        return output
 
     def _row(self,sid):
         row=self.db.execute('SELECT * FROM sessions WHERE id=?',(sid,)).fetchone()
@@ -107,7 +134,8 @@ class LiveSessions:
         with self.lock:
             rows=list(self.db.execute('SELECT id FROM sessions ORDER BY created DESC'))
             sessions=[self.report(r['id']) for r in rows]
-            return dict(policy=POLICY,draft=self.draft(),readiness=self.readiness(),sessions=sessions,
+            draft=self.draft()
+            return dict(policy=POLICY,draft=draft,readiness=self.readiness(draft['policy']),sessions=sessions,
                 active=next((s for s in sessions if s['state'] not in ('DONE','EXPIRED') or s['worker_running']),None))
 
     def draft(self):
@@ -153,6 +181,8 @@ class LiveSessions:
         temporary.write_text(json.dumps(self._row(sid)['policy'],sort_keys=True),encoding='utf-8')
         temporary.replace(policy_path)
         args.extend(['--policy-file',str(policy_path),'--policy-hash',policy_hash(self._row(sid)['policy'])])
+        proof=self._row(sid).get('startup_readonly')
+        if proof:args.extend(['--startup-readonly-path',proof])
         # No shell, no environment changes, no credentials in argv or UI.
         with (state/('worker-'+str(time.time_ns())+'.log')).open('ab') as log:
             self.children[sid]=self.launcher(args,cwd=ROOT,stdin=subprocess.DEVNULL,stdout=log,stderr=log,
@@ -172,11 +202,16 @@ class LiveSessions:
                     raise SessionConflict('save the current real parameters before starting; draft changed or not saved')
             snapshot=self.snapshot()
             if snapshot['active']:raise SessionConflict('existing real session requires recovery; no new entry')
-            if not snapshot['readiness']['ready']:raise SessionConflict('real entry gates closed: '+','.join(snapshot['readiness']['blockers']))
+            readiness=self.readiness(policy)
+            if not readiness.get('can_start_preflight',readiness['ready']):raise SessionConflict('real entry gates closed: '+','.join(readiness['blockers']))
+            proof=self._refresh_readonly()
+            checked=self.readiness(policy,readonly_path=proof)
+            if not checked['ready']:raise SessionConflict('startup read-only gates closed: '+','.join(checked['blockers']))
             sid=uuid.uuid4().hex
             # Receipt precedes launch. A crash here blocks/requires recovery; replay
             # must never create another worker or allocate another session budget.
-            self.db.execute('INSERT INTO sessions(id,key,created,policy) VALUES(?,?,?,?)',(sid,key,time.time(),json.dumps(policy,sort_keys=True)))
+            self.db.execute('INSERT INTO sessions(id,key,created,policy,startup_readonly) VALUES(?,?,?,?,?)',
+                (sid,key,time.time(),json.dumps(policy,sort_keys=True),str(proof) if proof else None))
             self._launch(sid)
             return self.report(sid)
 

@@ -149,6 +149,27 @@ def test_auto_inspect_projects_exchange_quantity_and_known_fees(runtime):
     asyncio.run(workflow())
 
 
+def test_attended_send_passes_frozen_policy_to_gate_before_signing(runtime,monkeypatch):
+    from entropy_arb.auto_single_cycle import policy_from_rules,policy_hash
+    state,args,_=runtime
+    state.update(entropy_bid='100.12',entropy_ask='100.13',lighter_bid='99.99',lighter_ask='100')
+    policy=policy_from_rules({'supervision':'ATTENDED_AWAKE'})
+    seen=[]
+    def gate(root,**kw):
+        assert state['sends']==0
+        assert kw['attended_policy']==policy
+        assert not kw.get('manual_awake_only',False)
+        seen.append(kw)
+        raise RecoveryRequired('synthetic gate blocked')
+    monkeypatch.setattr('entropy_arb.live_check.require_manual_entry_evidence',gate)
+    async def workflow():
+        op=await run(args('prepare',key='attended-entry',qty='.1',buy='lighter',price_entropy='100.11',price_lighter='100.01'))
+        with pytest.raises(RecoveryRequired,match='synthetic gate blocked'):
+            await run(args('send',operation=op['operation']['id'],_auto_scope=policy_hash(policy),_auto_policy=policy))
+        assert seen and state['sends']==0
+    asyncio.run(workflow())
+
+
 def test_borrowed_auto_lease_preserves_lifetime_ownership(runtime):
     state,args,_=runtime
     from entropy_arb.ownership import AccountLease

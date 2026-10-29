@@ -60,6 +60,8 @@ def auto_artifacts(tmp_path,monkeypatch):
     for d in ('BUY_ENTROPY','SELL_ENTROPY'):
         for f in ('none','lost_ack','partial','crash','crash_before_submit','unknown','stale','stop','clock'):
             cases.append(dict(direction=d,fault=f,passed=True,positions_flat=True,network_attempts=0))
+    for f in ('none','lost_ack','partial','crash','crash_before_submit','unknown','stale','stop','clock'):
+        cases.append(dict(direction='SELL_ENTROPY',fault=f,passed=True,positions_flat=True,network_attempts=0,supervision='ATTENDED_AWAKE'))
     cases.append(dict(direction='SELL_ENTROPY',fault='none',passed=True,positions_flat=True,network_attempts=0,continuous_hold_sec=3600,worker_lifetime_sec=3601))
     for i,case in enumerate(cases):
         folder=Path(soak['state_dir'])/f'case-{i:05d}';folder.mkdir()
@@ -136,6 +138,29 @@ def test_awake_only_waives_sleep_but_does_not_claim_sleep_verified(tmp_path,monk
     assert result['manual_entry_evidence_ready'] and not result['real_windows_resume_verified']
     assert result['test_mode']=='MANUAL_AWAKE_ONLY' and not result['automatic_live_enabled']
     assert set(result['waived_checks'])=={'resume_current_source','real_windows_resume'}
+
+
+def test_attended_scope_waives_only_sleep_and_cannot_leak_into_standard(tmp_path,monkeypatch):
+    from entropy_arb.auto_single_cycle import policy_from_rules
+    root,paths,now=auto_artifacts(tmp_path,monkeypatch)
+    paths['resume']=str(root/'absent.json')
+    p=policy_from_rules({'supervision':'ATTENDED_AWAKE'})
+    result=evaluate(root,paths,now=now,attended_policy=p)
+    assert result['manual_entry_evidence_ready']
+    assert result['test_mode']=='ATTENDED_AWAKE_SINGLE_CYCLE'
+    assert not result['real_windows_resume_verified'] and not result['automatic_live_enabled']
+    assert not evaluate(root,paths,now=now)['manual_entry_evidence_ready']
+    assert not evaluate(root,paths,now=now+61,attended_policy=p)['manual_entry_evidence_ready']
+    assert not evaluate(root,paths,now=now,attended_policy=p,accounts={'entropy':'other','lighter':'9'})['manual_entry_evidence_ready']
+
+
+@pytest.mark.parametrize('change',[{'direction':'BUY_ENTROPY'},{'entry_wait_seconds':3601},
+    {'max_loss_usd':'.26'},{'max_entries':2},{'order_usd':'11.01'},{'supervision':True}])
+def test_attended_scope_rejects_expansion_before_any_waiver(tmp_path,monkeypatch,change):
+    from entropy_arb.auto_single_cycle import policy_from_rules
+    root,paths,now=artifacts(tmp_path,monkeypatch)
+    p=policy_from_rules({'supervision':'ATTENDED_AWAKE'});p.update(change)
+    with pytest.raises(RecoveryRequired):evaluate(root,paths,now=now,attended_policy=p)
 
 
 @pytest.mark.parametrize('fault',['stale-read','wrong-account','short-soak','bad-ledger','wrong-source'])

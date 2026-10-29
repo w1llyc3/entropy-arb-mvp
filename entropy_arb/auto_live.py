@@ -118,7 +118,7 @@ class RealBackend:
         path=self.state/('readonly-'+str(time.time_ns())+'.json')
         path.write_text(json.dumps(result,indent=2),encoding='utf-8')
         self.readonly_path=path
-        require_manual_entry_evidence(ROOT,accounts=self.lease.accounts,readonly_path=path)
+        require_manual_entry_evidence(ROOT,accounts=self.lease.accounts,readonly_path=path,attended_policy=self.policy)
         prices=limits(view,policy=self.policy)
         decimals=min(int(r['size_decimals']) for r in view['market_rules'].values())
         q=(D(self.policy['order_usd'])/max(prices.values())).quantize(D(1).scaleb(-decimals),rounding=ROUND_DOWN)
@@ -175,7 +175,8 @@ async def run(args):
     # Same conservative runtime evidence, plus this module's separate single-
     # cycle authorization. Never treats manual evidence as unlimited auto release.
     # Recovery may reduce verified owned inventory even after entry evidence ages.
-    if not args.resume:require_manual_entry_evidence(ROOT,accounts=accounts)
+    if not args.resume:require_manual_entry_evidence(ROOT,accounts=accounts,
+        readonly_path=getattr(args,'startup_readonly_path',None),attended_policy=policy)
     lease=AccountLease(accounts);owner=OwnerLock(dict(automatic_state=str(state)))
     if not owner.acquire():raise RecoveryRequired('automatic state already owned')
     journal=None;feed=None
@@ -219,6 +220,7 @@ def main(argv=None):
     p.add_argument('--direction',choices=['BUY_ENTROPY','SELL_ENTROPY'],default='SELL_ENTROPY')
     p.add_argument('--policy-file',type=Path)
     p.add_argument('--policy-hash')
+    p.add_argument('--startup-readonly-path',type=Path)
     p.add_argument('command',choices=['status','run'],default='status',nargs='?')
     args=p.parse_args(argv)
     logging.disable(logging.CRITICAL)

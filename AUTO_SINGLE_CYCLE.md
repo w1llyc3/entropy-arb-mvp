@@ -6,6 +6,41 @@ API, with separate evidence and state from PAPER. The 8766 collector is unchange
 No per-order UI confirmation is required after session authorization.
 Code availability is not deployment approval or evidence of real fills.
 
+## Attended, awake-only startup (2026-10-29)
+
+The dashboard now offers an explicit attended-test checkbox within the same
+spread-triggered session. It freezes `supervision=ATTENDED_AWAKE` into the saved
+policy, receipt, worker policy file, journal and execution ledger. This scope
+requires SNDK SELL_ENTROPY, one entry, at most $11 per leg, at most 60 minutes,
+and a loss trigger at most $0.25. The user confirms staying present and keeping
+the host awake; the checkbox is a declaration, not proof of human presence.
+Closing the browser does not stop the worker. Existing clock discontinuity,
+unknown-order, ownership, stale-book and bounded reduction rules still apply.
+
+Only the two Windows sleep evidence checks are waived for this scope. They
+remain UNVERIFIED. Standard mode still requires them. The waiver is validated
+again at worker startup, entry preparation and immediately before signing;
+it never disables account, source, ledger, quantity or price checks. The
+attended scope also requires its nine isolated process fault scenarios in the
+current source's completed soak evidence. It does not authorize unattended use
+or count an hour as 24 hours.
+
+Saving parameters never starts checks or orders. A stale account report can
+make `ready=false` while `can_start_preflight=true`: the user can request startup,
+but the server first runs the pinned read-only helper, retaining a unique report
+and isolated read-state directory. It does not load the HL transaction signer.
+Any read error, timeout, changed code, wrong account or nonflat result prevents
+worker creation. The entire gate runs again after the read. Only then is a
+durable session receipt written and one worker launched. The worker receives
+that exact report, and refreshes/rechecks again when an entry signal arrives.
+Polling status performs no network refresh and never starts a worker. The
+UI distinguishes refreshable account checks from fixed deployment blockers.
+
+Missing Lighter per-fill fee fields still mean financial evidence is incomplete;
+the runner may conservatively reduce confirmed inventory immediately. A
+completed quantity cycle is not a verified financial settlement or profitable
+strategy. Real venue behavior remains subject to the user-operated test.
+
 ## Current implemented scope
 
 The numerical values below are defaults. On 8770, entry/exit thresholds, order

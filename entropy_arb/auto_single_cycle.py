@@ -29,9 +29,10 @@ def policy_hash(policy):
 
 def normalize_policy(value):
     """Canonical frozen inputs; editable thresholds never lift the $11 hard cap."""
-    if not isinstance(value,dict) or set(value)-set(POLICY)-{'cost_estimates'} or set(POLICY)-set(value):
+    if not isinstance(value,dict) or set(value)-set(POLICY)-{'cost_estimates','supervision'} or set(POLICY)-set(value):
         raise RecoveryRequired('invalid real policy fields')
     p=dict(value);policy_for(p['direction'])
+    if 'supervision' in p and p['supervision']!='ATTENDED_AWAKE':raise RecoveryRequired('invalid supervision scope')
     if p['symbol']!='SNDK' or type(p['max_entries']) is not int or p['max_entries']!=1 or type(p['max_exits']) is not int or p['max_exits']!=4:
         raise RecoveryRequired('SNDK single-cycle policy required')
     bounds=dict(entry_net_bps=(0,10000),exit_residual_bps=(0,10000),order_usd=('.01',11),
@@ -49,6 +50,8 @@ def normalize_policy(value):
         if D(p['order_usd'])>min(D(p['max_inventory_usd']),D(p['max_unhedged_usd'])):raise ValueError()
         if D(p['exit_residual_bps'])>=D(p['entry_net_bps'])+D(p['cost_buffer_bps']):raise ValueError()
         if D(p['max_loss_usd'])>D(p['max_inventory_usd']):raise ValueError()
+        if p.get('supervision')=='ATTENDED_AWAKE':
+            if p['direction']!='SELL_ENTROPY' or seconds>3600 or D(p['max_loss_usd'])>D('.25'):raise ValueError()
         if 'cost_estimates' in p:
             estimates=p['cost_estimates']
             if not isinstance(estimates,dict) or set(estimates)!={'fee_entropy_bps','fee_lighter_bps','funding_buffer_bps'}:raise ValueError()
@@ -61,17 +64,21 @@ def normalize_policy(value):
             cost=2*(D(parsed['fee_entropy_bps'])+D(parsed['fee_lighter_bps']))+4*D(p['slippage_bps'])+D(parsed['funding_buffer_bps'])
             if cost!=D(p['cost_buffer_bps']):raise ValueError()
             p['cost_estimates']=parsed
-    except Exception:raise RecoveryRequired('invalid real parameters: amounts <= $11, order <= inventory/unhedged, loss <= inventory, slip <=5bps, duration 1..1440min; finite values required') from None
+    except Exception:
+        if p.get('supervision')=='ATTENDED_AWAKE':
+            raise RecoveryRequired('attended SNDK test requires SELL_ENTROPY, one entry, <=$11/leg, <=60min, loss trigger <=$0.25, valid finite parameters') from None
+        raise RecoveryRequired('invalid real parameters: amounts <= $11, order <= inventory/unhedged, loss <= inventory, slip <=5bps, duration 1..1440min; finite values required') from None
     return p
 
 
 def policy_from_rules(rules):
     allowed={'symbol','run_mode','strategy','direction','entry_bps','exit_bps','order_usd','max_inventory_usd',
-        'max_unhedged_usd','duration_minutes','fee_entropy_bps','fee_lighter_bps','slippage_bps','funding_buffer_bps','max_loss_usd'}
+        'max_unhedged_usd','duration_minutes','fee_entropy_bps','fee_lighter_bps','slippage_bps','funding_buffer_bps','max_loss_usd','supervision'}
     if not isinstance(rules,dict) or set(rules)-allowed:raise RecoveryRequired('unknown real rule fields')
     if rules.get('symbol','SNDK')!='SNDK' or rules.get('strategy','SPREAD')!='SPREAD' or rules.get('run_mode','REAL_AUTO')!='REAL_AUTO':
         raise RecoveryRequired('real SNDK spread session required')
     p=policy_for(rules.get('direction','SELL_ENTROPY'))
+    if 'supervision' in rules:p['supervision']=rules['supervision']
     for src,dst in dict(entry_bps='entry_net_bps',exit_bps='exit_residual_bps',order_usd='order_usd',
         max_inventory_usd='max_inventory_usd',max_unhedged_usd='max_unhedged_usd',max_loss_usd='max_loss_usd',slippage_bps='slippage_bps').items():
         if src in rules:p[dst]=rules[src]
@@ -85,6 +92,11 @@ def policy_from_rules(rules):
         p['cost_buffer_bps']=str(2*(D(str(estimates['fee_entropy_bps']))+D(str(estimates['fee_lighter_bps'])))+4*D(str(p['slippage_bps']))+D(str(estimates['funding_buffer_bps'])))
     except Exception:raise RecoveryRequired('invalid real cost or duration inputs') from None
     return normalize_policy(p)
+
+
+def attended_policy(policy):
+    """Only a canonical frozen, bounded policy can request the attended waiver."""
+    return normalize_policy(policy).get('supervision')=='ATTENDED_AWAKE'
 
 
 class CycleJournal:

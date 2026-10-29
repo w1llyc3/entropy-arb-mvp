@@ -145,3 +145,58 @@ def test_direction_api_rejects_invalid_or_extra_parameters(tmp_path):
         response=client.post('/api/live/start',json=dict(key='test',direction='BUY_ENTROPY'))
         assert response.status_code==200 and response.json()['policy']['direction']=='BUY_ENTROPY'
         assert len(launches[0])==1
+
+
+def test_stale_read_permits_only_refresh_before_single_launch(tmp_path,monkeypatch):
+    service,launched=manager(tmp_path)
+    refreshed=[];proof=tmp_path/'fresh.json'
+    def readiness(policy=None,readonly_path=None):
+        return dict(ready=readonly_path==proof,can_start_preflight=True,blockers=[] if readonly_path==proof else ['fresh_readonly_check'])
+    monkeypatch.setattr(service,'readiness',readiness)
+    monkeypatch.setattr(service,'_refresh_readonly',lambda:(refreshed.append(1),proof)[1])
+    try:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            reports=list(pool.map(lambda _:service.start('same',rules={'supervision':'ATTENDED_AWAKE'}),range(8)))
+        assert len(refreshed)==1 and len(launched)==1
+        assert len({r['id'] for r in reports})==1
+        args=launched[0][0]
+        assert args[args.index('--startup-readonly-path')+1]==str(proof)
+        assert reports[0]['policy']['supervision']=='ATTENDED_AWAKE'
+        with pytest.raises(SessionConflict):service.start('same')
+    finally:service.close()
+
+
+@pytest.mark.parametrize('failure',['network','stale','position','code_changed'])
+def test_preflight_failure_never_allocates_session_or_launches(tmp_path,monkeypatch,failure):
+    service,launched=manager(tmp_path);reads=[]
+    def readiness(policy=None,readonly_path=None):
+        return dict(ready=False,can_start_preflight=True,blockers=[failure])
+    def refresh():
+        reads.append(1)
+        if failure=='network':raise SessionConflict('read failed')
+        return tmp_path/'proof.json'
+    monkeypatch.setattr(service,'readiness',readiness)
+    monkeypatch.setattr(service,'_refresh_readonly',refresh)
+    try:
+        with pytest.raises(SessionConflict):service.start('one')
+        assert reads==[1] and not launched
+        assert service.db.execute('SELECT count(*) FROM sessions').fetchone()[0]==0
+    finally:service.close()
+
+
+def test_readiness_defers_account_reads_but_not_runtime_evidence(tmp_path,monkeypatch):
+    import web.live_sessions as module
+    service,launched=manager(tmp_path);service.gate=None;service.python=tmp_path/'python';service.python.touch()
+    monkeypatch.setattr(module,'read_operator_env',lambda *a,**k:{'ENTROPY_LIVE_TEST':'YES','ENTROPY_REVIEWED_COMMIT':'head','ENTROPY_HL_ACCOUNT':'synthetic','LIGHTER_ACCOUNT_INDEX':'7'})
+    monkeypatch.setattr(module.subprocess,'check_output',lambda args,**kw:'head' if 'rev-parse' in args else '')
+    blockers=['fresh_readonly_check','readonly_current_source']
+    def evidence(*a,**k):return dict(blockers=list(blockers),checks={},waived_checks=[],test_mode='STANDARD')
+    monkeypatch.setattr(module,'entry_evidence',evidence)
+    try:
+        ready=service.readiness();assert not ready['ready'] and ready['can_start_preflight']
+        blockers.append('soak_current_source')
+        assert not service.readiness()['can_start_preflight']
+        blockers[:]=['real_windows_resume']
+        assert not service.readiness()['can_start_preflight']
+        assert not launched
+    finally:service.close()
