@@ -90,6 +90,8 @@ async def worker(state,exchange_path,policy,resume=False):
         async def info(self,p):
             kind=p['type'];rows=exchange.orders('entropy')
             if kind=='userAbstraction':return 'disabled'
+            if kind=='spotClearinghouseState':return dict(balances=[])
+            if kind=='allPerpMetas':return []  # Standard-mode synthetic account.
             if kind=='perpDexs':return [None,dict(name='io')]
             if kind=='meta':return dict(universe=[dict(name='io:SNDK',szDecimals=2)])
             if kind=='extraAgents':return [dict(address=agent,validUntil=int(time.time()*1000)+86400000)]

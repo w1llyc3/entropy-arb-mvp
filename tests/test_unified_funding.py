@@ -27,6 +27,7 @@ class Rest:
         kind=p['type']; name=p.get('dex','')
         if kind=='userAbstraction': return self.mode
         if kind=='perpDexs': return self.catalog
+        if kind=='allPerpMetas':return [dict(collateralToken=self.tokens[n],universe=[dict(name=n+':TEST' if n else 'TEST')]) for n in ('','io','other')]
         if kind=='spotClearinghouseState': return self.spot
         if kind=='meta': return dict(collateralToken=self.tokens[name])
         if kind=='clearinghouseState': return self.states[name]
@@ -68,10 +69,10 @@ def test_exhausted_funds_clamp_to_zero_not_negative_or_borrowed():
     assert read(r)==0
 
 
-def test_standard_keeps_separate_io_balance_without_spot_queries():
+def test_standard_keeps_separate_io_balance_without_using_spot():
     r=Rest();r.mode='disabled'
     assert asyncio.run(entropy_available(r,'synthetic',dict(withdrawable='12')))==12
-    assert len(r.calls)==1
+    assert len(r.calls)==4
 
 
 @pytest.mark.parametrize('mode',['portfolioMargin',None,'unknown','dexAbstraction'])
@@ -146,3 +147,26 @@ def test_failed_other_dex_query_cannot_be_treated_as_zero_usage():
         return await original(p)
     r.info=info
     with pytest.raises(RuntimeError):read(r)
+
+
+@pytest.mark.parametrize('change',['missing','swapped','wrong-token'])
+def test_bulk_metadata_cannot_misattribute_collateral(change):
+    r=Rest();original=r.info
+    async def info(p):
+        result=await original(p)
+        if p['type']=='allPerpMetas':
+            if change=='missing':return result[:-1]
+            if change=='swapped':return [result[0],result[2],result[1]]
+            result[1]['collateralToken']=1
+        return result
+    r.info=info
+    with pytest.raises(RecoveryRequired):read(r)
+
+
+def test_bulk_filter_skips_only_proven_non_usdc_dex_reads():
+    r=Rest();r.tokens['other']=1
+    read(r)
+    assert not any(p.get('dex')=='other' for p in r.calls)
+    for name in ('','io'):
+        assert any(p['type']=='clearinghouseState' and p.get('dex')==name for p in r.calls)
+        assert any(p['type']=='openOrders' and p.get('dex')==name for p in r.calls)

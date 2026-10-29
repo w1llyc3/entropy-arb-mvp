@@ -43,7 +43,7 @@ async def markets(rest):
                     integer(b['supported_price_decimals']),decimal(b['min_base_amount']),decimal(b['min_quote_amount'])))
 
 
-async def entropy_available(rest,user,io_state):
+async def entropy_available(rest,user,io_state=None):
     """Conservative entry headroom, not exchange withdrawable or account equity.
 
     Unified balances live in spot. Reserve USDC holds, all USDC DEX margin,
@@ -51,12 +51,17 @@ async def entropy_available(rest,user,io_state):
     Holds may overlap these reserves: intentional over-reservation, never netting.
     https://hyperliquid.gitbook.io/hyperliquid-docs/trading/account-abstraction-modes
     """
-    mode=await rest.info(dict(type='userAbstraction',user=user))
-    if mode=='disabled': return decimal(io_state['withdrawable'])
+    mode,spot,catalog,metas=await asyncio.gather(
+        rest.info(dict(type='userAbstraction',user=user)),
+        rest.info(dict(type='spotClearinghouseState',user=user)),
+        rest.info(dict(type='perpDexs')),
+        rest.info(dict(type='allPerpMetas')))
+    if mode=='disabled':
+        if io_state is None:
+            io_state=await rest.info(dict(type='clearinghouseState',user=user,dex='io'))
+        return decimal(io_state['withdrawable'])
     if mode!='unifiedAccount':
         raise RecoveryRequired('unsupported HL account mode; no guessed collateral')
-    spot,catalog=await asyncio.gather(rest.info(dict(type='spotClearinghouseState',user=user)),
-                                     rest.info(dict(type='perpDexs')))
     def nonnegative(value):
         number=decimal(value)
         if number<0: raise RecoveryRequired('negative collateral component')
@@ -66,17 +71,25 @@ async def entropy_available(rest,user,io_state):
             raise ValueError('catalog')
         names=['']+[entry['name'] for entry in catalog[1:]]
         if 'io' not in names or len(set(names))!=len(names): raise ValueError('catalog')
+        # Official allPerpMetas uses perpDexs order. Bind every nonempty
+        # universe to its DEX name before using its collateral token.
+        if not isinstance(metas,list) or len(metas)!=len(names): raise ValueError('metadata coverage')
+        tokens={}
+        for name,meta in zip(names,metas):
+            if not isinstance(meta['universe'],list): raise ValueError('universe')
+            for asset in meta['universe']:
+                coin=asset['name']
+                if (name and not coin.startswith(name+':')) or (not name and ':' in coin):
+                    raise ValueError('metadata identity')
+            tokens[name]=integer(meta['collateralToken'])
+        if tokens['io']!=0: raise ValueError('io collateral changed')
         balances=[b for b in spot['balances'] if integer(b['token'])==0]
         if len(balances)!=1 or balances[0]['coin']!='USDC': raise ValueError('USDC identity')
         total,hold=(nonnegative(balances[0][key]) for key in ('total','hold'))
         async def dex_state(name):
-            meta,state,orders=await asyncio.gather(
-                rest.info(dict(type='meta',dex=name)),
+            state,orders=await asyncio.gather(
                 rest.info(dict(type='clearinghouseState',user=user,dex=name)),
                 rest.info(dict(type='openOrders',user=user,dex=name)))
-            if integer(meta['collateralToken'])!=0:
-                if name=='io': raise ValueError('io collateral changed')
-                return D(0)
             if not isinstance(orders,list) or not isinstance(state['assetPositions'],list): raise ValueError('coverage')
             if not 0<=time.time()-integer(state['time'])/1000<=10: raise ValueError('stale')
             margins=D(0); isolated=D(0); losses=D(0)
@@ -94,7 +107,7 @@ async def entropy_available(rest,user,io_state):
             for order in orders:
                 reserve+=nonnegative(order['sz'])*nonnegative(order['limitPx'])
             return reserve+losses
-        reserves=await asyncio.gather(*(dex_state(name) for name in names))
+        reserves=await asyncio.gather(*(dex_state(name) for name in names if tokens[name]==0))
         after_mode,after_catalog=await asyncio.gather(rest.info(dict(type='userAbstraction',user=user)),
                                                       rest.info(dict(type='perpDexs')))
         if after_mode!=mode or after_catalog!=catalog: raise ValueError('domain changed')
@@ -105,15 +118,15 @@ async def entropy_available(rest,user,io_state):
 
 async def observe(rest,accounts,rules):
     started=time.time()
-    hl,orders,account,active,hlbook,lbook=await asyncio.gather(
+    hl,orders,account,active,hlbook,lbook,entropy_funds=await asyncio.gather(
         rest.info(dict(type='clearinghouseState',user=accounts['entropy'],dex='io')),
         rest.info(dict(type='openOrders',user=accounts['entropy'],dex='io')),
         rest.lighter('account',dict(by='index',value=accounts['lighter'])),
         rest.lighter('accountActiveOrders',dict(account_index=int(accounts['lighter']),market_id=rules['lighter'].market_id)),
         rest.info(dict(type='l2Book',coin='io:SNDK')),
-        rest.lighter('orderBookOrders',dict(market_id=rules['lighter'].market_id,limit=100)))
-    entropy_funds=await entropy_available(rest,accounts['entropy'],hl)
-    if time.time()-started>5: raise RecoveryRequired('observation window too wide')
+        rest.lighter('orderBookOrders',dict(market_id=rules['lighter'].market_id,limit=100)),
+        entropy_available(rest,accounts['entropy']))
+    if not 0<=time.time()-started<=5: raise RecoveryRequired('observation window too wide')
     positions=hl['assetPositions']
     if not isinstance(positions,list) or not isinstance(orders,list): raise RecoveryRequired('HL snapshot incomplete')
     hp=[p['position'] for p in positions if p['position']['coin']=='io:SNDK']

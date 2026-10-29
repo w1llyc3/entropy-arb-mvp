@@ -26,6 +26,8 @@ def runtime(tmp_path,monkeypatch):
         async def info(self,p):
             kind=p['type']
             if kind=='userAbstraction': return 'disabled'
+            if kind=='spotClearinghouseState': return dict(balances=[])
+            if kind=='allPerpMetas': return []  # Standard mode never consumes unified metadata.
             if kind=='perpDexs': return [None,dict(name='io')]
             if kind=='extraAgents':
                 import time
