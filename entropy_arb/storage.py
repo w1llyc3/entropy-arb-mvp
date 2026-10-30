@@ -25,6 +25,14 @@ class ObservationUnavailable(RecoveryRequired):
             raise ValueError('unknown observation failure code')
         self.code=code
         super().__init__(code)
+class PrepareNotSent(RecoveryRequired):
+    """Retryable preparation failed with a proven empty execution ledger."""
+    def __init__(self, code):
+        if code not in ('PREPARE_PRICE_MOVED','PREPARE_DEPTH_UNAVAILABLE','OBSERVATION_WINDOW_TOO_WIDE','READ_RATE_LIMITED','READ_NETWORK_UNAVAILABLE'):
+            raise ValueError('unknown preparation retry code')
+        self.code=code
+        super().__init__(code)
+
 class EvidenceConflict(RuntimeError): pass
 
 

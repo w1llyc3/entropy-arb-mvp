@@ -10,7 +10,7 @@ import json
 import sqlite3
 import time
 
-from .storage import RecoveryRequired,ObservationUnavailable
+from .storage import RecoveryRequired,ObservationUnavailable,PrepareNotSent
 
 POLICY = dict(symbol="SNDK",direction="SELL_ENTROPY",entry_net_bps="4",exit_residual_bps="2",
               order_usd="11",max_inventory_usd="11",max_unhedged_usd="11",max_loss_usd="0.25",
@@ -124,7 +124,7 @@ class CycleJournal:
         self.db.execute("BEGIN IMMEDIATE")
         try:
             self.db.execute("INSERT INTO cycle VALUES(1,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload",(json.dumps(data,sort_keys=True),))
-            detail={k:data[k] for k in ('state','reason','stop_reason','last_read_error','read_failures') if k in data}
+            detail={k:data[k] for k in ('state','reason','stop_reason','last_read_error','read_failures','last_prepare_error','prepare_failures') if k in data}
             self.db.execute("INSERT INTO audit(observed,kind,detail) VALUES(?,?,?)",(self.now(),kind,json.dumps(detail,sort_keys=True)))
             self.db.execute("COMMIT")
         except BaseException:
@@ -241,7 +241,14 @@ class SingleCycle:
             # Commit lifetime budget before creating intent or invoking transport.
             s.update(entry_used=True,state="ENTRY_INTENT",reason=None)
             self.journal.save(s,"SINGLE_ENTRY_BUDGET_CONSUMED_BEFORE_SEND")
-            op=await self.backend.prepare_open(view)
+            try:op=await self.backend.prepare_open(view)
+            except PrepareNotSent as exc:
+                # Backend proves no durable intent exists; send has not been called.
+                # Restart/unknown/committed intents never take this path.
+                s.update(entry_used=False,state='WAITING_EVIDENCE',reason=exc.code,
+                    last_prepare_error=exc.code,prepare_failures=s.get('prepare_failures',0)+1)
+                s['next_read_at']=self.now()+min(30,2**min(5,s['prepare_failures']-1))
+                self.journal.save(s,'PREPARE_RETRY_CONFIRMED_NO_ORDER');return s
             s["entry_operation"]=op["id"]
             self.journal.save(s,"ENTRY_INTENT_LINKED")
             await self.backend.send(op["id"])

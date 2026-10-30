@@ -282,3 +282,18 @@ duration choice are projected as zero; stored historical policies, receipts and
 ledger hashes are unchanged. Finite new rules require duration_explicit=true,
 which the dashboard sets only when the operator edits the duration input.
 Saved explicit finite choices survive reloads. PAPER defaults are unchanged.
+
+## Pre-entry failure diagnosis and retry (2026-10-31)
+
+Preparation errors carry a fixed stage and allowlisted code, never raw SDK
+exception text. Only transient observation failures or moved-price/depth guards
+can release the reserved entry attempt, and only after the backend proves all
+operations, legs, commands and fills tables empty. Missing/corrupt ledgers fail
+closed. A committed intent, unknown outcome or send failure cannot release it.
+Retries back off and always obtain a fresh exchange observation. Restart still
+permanently disables entry. Historical failed sessions remain unchanged.
+
+An independent asyncio clock sampler runs during awaited reads. Long asynchronous
+I/O alone is not a scheduler interruption. Event-loop stalls, suspend gaps and
+clock jumps still disable entry and invalidate quotes. A pre-command clock guard
+also blocks prepare/send before the runner handles an interruption.

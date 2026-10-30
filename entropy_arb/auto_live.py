@@ -2,6 +2,7 @@
 
 Default command is read-only status. Never imported by the record-only dashboard.
 """
+import contextlib
 import argparse
 import asyncio
 from decimal import Decimal as D, ROUND_CEILING, ROUND_FLOOR, ROUND_DOWN
@@ -25,9 +26,24 @@ from .ownership import AccountLease,OwnerLock
 from .paper_session import PaperSession
 from .release_gate import require_manual_entry_evidence
 from .session_books import SessionBooks
-from .storage import RecoveryRequired,ObservationUnavailable
+from .storage import RecoveryRequired,ObservationUnavailable,PrepareNotSent
 
 ROOT=Path(__file__).resolve().parents[1]
+
+
+class EntryPreparationError(RecoveryRequired):
+    def __init__(self,stage,code):
+        self.code='PREENTRY_'+stage+'_'+code
+        super().__init__(self.code)
+
+
+def empty_entry_ledger(state):
+    # Missing/corrupt database is not evidence of absence.
+    try:
+        with contextlib.closing(sqlite3.connect((Path(state)/'ledger.sqlite').resolve().as_uri()+'?mode=ro',uri=True)) as db:
+            return all(db.execute('SELECT count(*) FROM '+t).fetchone()[0]==0
+                for t in ('operations','legs','commands','fills'))
+    except sqlite3.Error:return False
 
 
 def command_error_code(exc):
@@ -43,9 +59,19 @@ def command_error_code(exc):
         'pending account orders':'ACCOUNT_ORDERS_PENDING',
         'Lighter account identity mismatch':'ACCOUNT_IDENTITY_MISMATCH',
         'SNDK unavailable':'MARKET_UNAVAILABLE',
+        'approved price is more than 5bp from touch':'PREPARE_PRICE_MOVED',
+        'insufficient depth inside approved limit':'PREPARE_DEPTH_UNAVAILABLE',
+        'stale or outstanding account state':'ACCOUNT_STALE_OR_ORDERS',
+        'insufficient conservative test collateral':'COLLATERAL_INSUFFICIENT',
+        'order/fill evidence incomplete':'ORDER_FILL_EVIDENCE_INCOMPLETE',
+        'dedicated flat SNDK accounts required':'ACCOUNTS_NOT_FLAT',
+        'invalid account observation':'ACCOUNT_OBSERVATION_INVALID',
+        'quote expired; intent retained unsent':'QUOTE_EXPIRED_INTENT_RETAINED',
+        'clock interrupted before command':'CLOCK_OR_SCHEDULER_INTERRUPTION',
         'ambiguous SNDK catalog':'MARKET_IDENTITY_AMBIGUOUS',
     }
-    if isinstance(exc,ObservationUnavailable):return exc.code
+    if isinstance(exc,(ObservationUnavailable,PrepareNotSent)):return exc.code
+    if isinstance(exc,EntryPreparationError):return exc.code
     if isinstance(exc,ExchangeReadError) and type(exc.status) is int:return 'READ_HTTP_'+str(exc.status)
     if type(exc) is RecoveryRequired and str(exc)=='unified collateral coverage incomplete; no guessed funds' and type(exc.__context__) is ValueError:
         detail={'domain changed':'UNIFIED_COLLATERAL_DOMAIN_CHANGED','stale':'UNIFIED_COLLATERAL_STALE'}
@@ -114,6 +140,7 @@ class RealBackend:
         self.policy=normalize_policy(policy if policy is not None else policy_for(direction));self.direction=self.policy['direction']
 
     async def call(self,name,**kwargs):
+        if name in ('prepare','send') and getattr(self,'clock_guard',lambda:False)():raise RecoveryRequired('clock interrupted before command')
         args=SimpleNamespace(command=name,env_file=str(self.env_file),state_dir=str(self.state),
             authenticated_read=True,ack=LIVE_ACK,_account_lease=self.lease,_auto_scope=policy_hash(self.policy),_auto_direction=self.direction,
             _auto_readonly_path=self.readonly_path,_auto_policy=self.policy,**kwargs)
@@ -144,6 +171,19 @@ class RealBackend:
         return view
 
     async def prepare_open(self,view):
+        self.prepare_stage='READONLY'
+        try:return await self._prepare_open(view)
+        except Exception as exc:
+            code=command_error_code(exc)
+            if isinstance(exc,ExchangeReadError):
+                if exc.status==429:code='READ_RATE_LIMITED'
+                elif exc.status in (408,500,502,503,504) or (exc.status is None and exc.category in ('TimeoutError','ServerTimeoutError','ConnectionTimeoutError','SocketTimeoutError','ClientConnectorError','ClientConnectionResetError','ServerDisconnectedError')):
+                    code='READ_NETWORK_UNAVAILABLE'
+            if code in ('PREPARE_PRICE_MOVED','PREPARE_DEPTH_UNAVAILABLE','OBSERVATION_WINDOW_TOO_WIDE','READ_RATE_LIMITED','READ_NETWORK_UNAVAILABLE') and empty_entry_ledger(self.state):
+                raise PrepareNotSent(code) from None
+            raise EntryPreparationError(self.prepare_stage,code) from None
+
+    async def _prepare_open(self,view):
         # Refresh read-only account evidence automatically, before any entry intent.
         # Retain each artifact instead of overwriting previous failed observations.
         from tools.prelive_readonly import collect
@@ -151,11 +191,14 @@ class RealBackend:
         path=self.state/('readonly-'+str(time.time_ns())+'.json')
         path.write_text(json.dumps(result,indent=2),encoding='utf-8')
         self.readonly_path=path
+        self.prepare_stage='RELEASE_GATE'
         require_manual_entry_evidence(ROOT,accounts=self.lease.accounts,readonly_path=path,attended_policy=self.policy)
+        self.prepare_stage='SIZING'
         prices=limits(view,policy=self.policy)
         decimals=min(int(r['size_decimals']) for r in view['market_rules'].values())
         q=(D(self.policy['order_usd'])/max(prices.values())).quantize(D(1).scaleb(-decimals),rounding=ROUND_DOWN)
         if q<=0:raise RecoveryRequired('$11 cannot meet common quantity grid')
+        self.prepare_stage='INTENT_VALIDATION'
         op=(await self.call('prepare',key='auto-single-entry-v1',qty=str(q),buy='entropy' if self.direction=='BUY_ENTROPY' else 'lighter',
             price_entropy=str(prices['entropy']),price_lighter=str(prices['lighter'])))['operation']
         validate_scope(op,policy=self.policy);return op
@@ -212,7 +255,7 @@ async def run(args):
         readonly_path=getattr(args,'startup_readonly_path',None),attended_policy=policy)
     lease=AccountLease(accounts);owner=OwnerLock(dict(automatic_state=str(state)))
     if not owner.acquire():raise RecoveryRequired('automatic state already owned')
-    journal=None;feed=None
+    journal=None;feed=None;clock_task=None
     try:
         if not lease.acquire():raise RecoveryRequired('another executor owns these accounts')
         state.mkdir(parents=True,exist_ok=True)
@@ -226,11 +269,23 @@ async def run(args):
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=7),trust_env=True) as http:
             await feed.select('SNDK',http)
             continuity=ClockContinuity()
+            interrupted=False
+            def clock_guard():
+                nonlocal interrupted
+                if continuity.observe():interrupted=True
+                return interrupted
+            backend.clock_guard=clock_guard
+            async def monitor_clock():
+                while True:
+                    clock_guard()
+                    await asyncio.sleep(1)
+            clock_task=asyncio.create_task(monitor_clock())
             while True:
-                if continuity.observe():
+                if clock_guard():
                     controller.stop('CLOCK_OR_SCHEDULER_INTERRUPTION')
                     for b in feed.books.values():b.clear()
                     journal.save(journal.load(),'CLOCK_INTERRUPTION_BOOKS_INVALIDATED')
+                    interrupted=False
                 if (state/'STOP').exists():controller.stop()
                 try:result=await controller.tick()
                 except Exception as exc:
@@ -239,6 +294,9 @@ async def run(args):
                 if result['state'] in ('DONE','EXPIRED'):return dict(session=result,automatic_reentry=False)
                 await asyncio.sleep(1)
     finally:
+        if clock_task:
+            clock_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):await clock_task
         if feed:await feed.close()
         if journal:journal.close()
         lease.close();owner.close()

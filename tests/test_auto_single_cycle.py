@@ -490,3 +490,34 @@ def test_finite_deadline_is_rechecked_after_waiting_for_account(cycle,failed_rea
     b.inspect=slow
     s=asyncio.run(c.tick())
     assert not b.sent and s['state'] in ('EXPIRED','RECOVERY_REQUIRED')
+
+
+def test_proven_prepare_failure_retries_then_sends_only_once(cycle):
+    from entropy_arb.storage import PrepareNotSent
+    c,b,j,t=cycle
+    original=b.prepare_open
+    async def fail(view):raise PrepareNotSent('PREPARE_DEPTH_UNAVAILABLE')
+    b.prepare_open=fail
+    asyncio.run(c.tick())
+    assert not j.load()['entry_used'] and not b.sent
+    assert j.load()['reason']=='PREPARE_DEPTH_UNAVAILABLE'
+    b.prepare_open=original;t[0]+=31
+    asyncio.run(c.tick());assert b.sent==['entry']
+
+
+def test_unclassified_prepare_failure_keeps_budget_for_recovery(cycle):
+    c,b,j,t=cycle
+    async def fail(view):raise RecoveryRequired('uncertain')
+    b.prepare_open=fail
+    with pytest.raises(RecoveryRequired):asyncio.run(c.tick())
+    assert j.load()['entry_used'] and not b.sent
+    c.recover();assert j.load()['entry_disabled']
+
+
+def test_stop_after_proven_prepare_failure_never_retries(cycle):
+    from entropy_arb.storage import PrepareNotSent
+    c,b,j,t=cycle
+    async def fail(view):raise PrepareNotSent('PREPARE_PRICE_MOVED')
+    b.prepare_open=fail;asyncio.run(c.tick());c.stop()
+    assert asyncio.run(c.tick())['state']=='EXPIRED'
+    assert not b.sent
