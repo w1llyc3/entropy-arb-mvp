@@ -139,7 +139,7 @@ class LiveSessions:
             rows=list(self.db.execute('SELECT id FROM sessions ORDER BY created DESC'))
             sessions=[self.report(r['id']) for r in rows]
             draft=self.draft()
-            return dict(policy=POLICY,draft=draft,readiness=self.readiness(draft['policy']),sessions=sessions,
+            return dict(policy=policy_from_rules({}),draft=draft,readiness=self.readiness(draft['policy']),sessions=sessions,
                 active=next((s for s in sessions if s['state'] not in ('DONE','EXPIRED') or s['worker_running']),None))
 
     def draft(self):
@@ -147,6 +147,10 @@ class LiveSessions:
             row=self.db.execute('SELECT version,policy,updated FROM draft WHERE id=1').fetchone()
             if not row:return dict(version=0,policy=None,policy_hash=None,updated=None)
             p=normalize_policy(json.loads(row['policy']))
+            # Only new, explicitly selected finite drafts may retain an expiry.
+            # Frozen session receipts and their hashes are never migrated.
+            if not p.get('duration_explicit',False):
+                p=dict(p,entry_wait_seconds=0,duration_explicit=False)
             return dict(version=row['version'],policy=p,policy_hash=policy_hash(p),updated=row['updated'])
 
     def save_draft(self,key,rules,version):
@@ -193,7 +197,7 @@ class LiveSessions:
                 creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
 
     def start(self,key,direction='SELL_ENTROPY',*,rules=None,draft_version=None):
-        policy=policy_from_rules(rules) if rules is not None else policy_for(direction)
+        policy=policy_from_rules(rules) if rules is not None else policy_from_rules({'direction':direction})
         if not isinstance(key,str) or not 1<=len(key)<=128:raise ValueError('invalid idempotency key')
         with self.lock:
             previous=self.db.execute('SELECT id FROM sessions WHERE key=?',(key,)).fetchone()

@@ -71,7 +71,7 @@ def test_dashboard_restart_does_not_launch_worker_or_reopen_session(tmp_path):
     service,launched=manager(tmp_path)
     sid=service.start('once')['id']
     journal=CycleJournal(tmp_path/sid/'cycle.sqlite')
-    SingleCycle(journal,None).authorize(live_enabled=True);journal.close()
+    SingleCycle(journal,None,policy=service.report(sid)['policy']).authorize(live_enabled=True);journal.close()
     service.close()
     service,second=manager(tmp_path)
     try:
@@ -198,5 +198,20 @@ def test_readiness_defers_account_reads_but_not_runtime_evidence(tmp_path,monkey
         assert not service.readiness()['can_start_preflight']
         blockers[:]=['real_windows_resume']
         assert not service.readiness()['can_start_preflight']
+        assert not launched
+    finally:service.close()
+
+
+def test_legacy_draft_migrates_without_rewriting_frozen_or_stored_policy(tmp_path):
+    from entropy_arb.auto_single_cycle import policy_for
+    service,launched=manager(tmp_path)
+    try:
+        legacy=json.dumps(policy_for(),sort_keys=True)
+        service.db.execute('INSERT INTO draft VALUES(1,1,?,1)',(legacy,))
+        assert service.draft()['policy']['entry_wait_seconds']==0
+        assert service.db.execute('SELECT policy FROM draft').fetchone()[0]==legacy
+        explicit=service.save_draft('explicit',{'duration_minutes':20,'duration_explicit':True},1)
+        assert explicit['policy']['entry_wait_seconds']==1200
+        assert service.draft()['policy']['duration_explicit'] is True
         assert not launched
     finally:service.close()

@@ -29,9 +29,10 @@ def policy_hash(policy):
 
 def normalize_policy(value):
     """Canonical frozen inputs; editable thresholds never lift the $11 hard cap."""
-    if not isinstance(value,dict) or set(value)-set(POLICY)-{'cost_estimates','supervision'} or set(POLICY)-set(value):
+    if not isinstance(value,dict) or set(value)-set(POLICY)-{'cost_estimates','supervision','duration_explicit'} or set(POLICY)-set(value):
         raise RecoveryRequired('invalid real policy fields')
     p=dict(value);policy_for(p['direction'])
+    if 'duration_explicit' in p and type(p['duration_explicit']) is not bool:raise RecoveryRequired('invalid duration choice')
     if 'supervision' in p and p['supervision']!='ATTENDED_AWAKE':raise RecoveryRequired('invalid supervision scope')
     if p['symbol']!='SNDK' or type(p['max_entries']) is not int or p['max_entries']!=1 or type(p['max_exits']) is not int or p['max_exits']!=4:
         raise RecoveryRequired('SNDK single-cycle policy required')
@@ -73,7 +74,7 @@ def normalize_policy(value):
 
 def policy_from_rules(rules):
     allowed={'symbol','run_mode','strategy','direction','entry_bps','exit_bps','order_usd','max_inventory_usd',
-        'max_unhedged_usd','duration_minutes','fee_entropy_bps','fee_lighter_bps','slippage_bps','funding_buffer_bps','max_loss_usd','supervision'}
+        'max_unhedged_usd','duration_minutes','duration_explicit','fee_entropy_bps','fee_lighter_bps','slippage_bps','funding_buffer_bps','max_loss_usd','supervision'}
     if not isinstance(rules,dict) or set(rules)-allowed:raise RecoveryRequired('unknown real rule fields')
     if rules.get('symbol','SNDK')!='SNDK' or rules.get('strategy','SPREAD')!='SPREAD' or rules.get('run_mode','REAL_AUTO')!='REAL_AUTO':
         raise RecoveryRequired('real SNDK spread session required')
@@ -83,15 +84,20 @@ def policy_from_rules(rules):
         max_inventory_usd='max_inventory_usd',max_unhedged_usd='max_unhedged_usd',max_loss_usd='max_loss_usd',slippage_bps='slippage_bps').items():
         if src in rules:p[dst]=rules[src]
     try:
-        minutes=rules.get('duration_minutes',60)
+        minutes=rules.get('duration_minutes',0)
         if isinstance(minutes,bool) or D(str(minutes))!=D(str(minutes)).to_integral_value():raise ValueError()
         p['entry_wait_seconds']=int(minutes)*60
+        explicit=rules.get('duration_explicit',False)
+        if type(explicit) is not bool:raise ValueError()
         estimates={k:rules.get(k,v) for k,v in dict(fee_entropy_bps='.9',fee_lighter_bps='0',funding_buffer_bps='1').items()}
         if any(isinstance(v,bool) for v in estimates.values()):raise ValueError()
         p['cost_estimates']=estimates
         p['cost_buffer_bps']=str(2*(D(str(estimates['fee_entropy_bps']))+D(str(estimates['fee_lighter_bps'])))+4*D(str(p['slippage_bps']))+D(str(estimates['funding_buffer_bps'])))
     except Exception:raise RecoveryRequired('invalid real cost or duration inputs') from None
-    return normalize_policy(p)
+    p=normalize_policy(p)
+    p['duration_explicit']=explicit and p['entry_wait_seconds']>0
+    if not p['duration_explicit']:p['entry_wait_seconds']=0
+    return p
 
 
 def attended_policy(policy):

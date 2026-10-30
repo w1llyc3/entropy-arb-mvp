@@ -18,7 +18,7 @@ from test_live_sessions import manager
 def rules(**updates):
     return dict(dict(symbol='SNDK',strategy='SPREAD',run_mode='REAL_AUTO',direction='SELL_ENTROPY',
         entry_bps=4,exit_bps=2,order_usd=11,max_inventory_usd=11,max_unhedged_usd=11,
-        duration_minutes=60,fee_entropy_bps=.9,fee_lighter_bps=0,slippage_bps=1,funding_buffer_bps=1,max_loss_usd=.25),**updates)
+        duration_minutes=60,duration_explicit=True,fee_entropy_bps=.9,fee_lighter_bps=0,slippage_bps=1,funding_buffer_bps=1,max_loss_usd=.25),**updates)
 
 
 @pytest.mark.parametrize('updates',[
@@ -110,3 +110,11 @@ def test_modified_policy_file_is_blocked_before_env_or_keys(tmp_path,monkeypatch
     args=SimpleNamespace(command='run',state_dir=tmp_path,accept_real_orders=LIVE_ACK,
         policy_file=path,policy_hash='incorrect',direction='SELL_ENTROPY')
     with pytest.raises(RecoveryRequired,match='changed after authorization'):asyncio.run(run(args))
+
+
+def test_legacy_duration_requires_explicit_new_choice():
+    assert policy_from_rules({})['entry_wait_seconds']==0
+    assert policy_from_rules({'duration_minutes':60})['entry_wait_seconds']==0
+    assert policy_from_rules({'duration_minutes':60,'duration_explicit':False})['entry_wait_seconds']==0
+    assert policy_from_rules({'duration_minutes':20,'duration_explicit':True})['entry_wait_seconds']==1200
+    assert normalize_policy(policy_for())['entry_wait_seconds']==3600

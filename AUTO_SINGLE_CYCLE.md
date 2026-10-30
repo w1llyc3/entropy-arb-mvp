@@ -274,3 +274,11 @@ requires attendance and an awake host, and never authorizes continuous reentry.
 Old finite policies, hashes and deadlines are unchanged. Existing terminal
 sessions are never revived. The new choice requires its own completed unlimited
 fault cases and retained-ledger checks; startup remains a separate user action.
+
+## New session duration defaults (2026-10-30)
+
+New dashboard/API sessions default to unlimited. Legacy drafts without an explicit
+duration choice are projected as zero; stored historical policies, receipts and
+ledger hashes are unchanged. Finite new rules require duration_explicit=true,
+which the dashboard sets only when the operator edits the duration input.
+Saved explicit finite choices survive reloads. PAPER defaults are unchanged.

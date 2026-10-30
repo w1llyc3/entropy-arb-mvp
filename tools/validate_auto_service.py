@@ -58,7 +58,7 @@ def scenario(directory,direction,fault,*,hold_seconds=0,heartbeat=None,observe_s
         gate=lambda:dict(ready=True,blockers=[],synthetic_validation_only=True))
     rules=dict(symbol='SNDK',strategy='SPREAD',run_mode='REAL_AUTO',direction=direction,
         entry_bps=4,exit_bps=2,order_usd=11,max_inventory_usd=11,max_unhedged_usd=11,
-        duration_minutes=min(1440,max(60,int(hold_seconds/60)+1)) if hold_seconds else 1440 if observe_seconds else 60,fee_entropy_bps=.9,fee_lighter_bps=0,slippage_bps=1,funding_buffer_bps=1,max_loss_usd=.25)
+        duration_explicit=True,duration_minutes=min(1440,max(60,int(hold_seconds/60)+1)) if hold_seconds else 1440 if observe_seconds else 60,fee_entropy_bps=.9,fee_lighter_bps=0,slippage_bps=1,funding_buffer_bps=1,max_loss_usd=.25)
     if attended:rules['supervision']='ATTENDED_AWAKE'
     if unlimited:rules['duration_minutes']=0
     sid=None

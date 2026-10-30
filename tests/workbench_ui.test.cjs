@@ -295,3 +295,18 @@ test('unlimited real duration is explicit, saved as zero, and never starts execu
   el('run_mode').value='OBSERVATION';el('run_mode').fire('change');await tick();
   assert.equal(el('duration_minutes').min,'1');
 });
+
+test('legacy finite draft becomes unlimited; only duration input opts into expiry',async()=>{
+  const {el,live,context,requests}=await setup();
+  live.draft={version:27,policy:{...live.policy},policy_hash:'legacy'};
+  el('run_mode').value='REAL_AUTO';el('run_mode').fire('change');await tick();
+  assert.equal(el('duration_minutes').value,'0');
+  el('duration_minutes').value='20';el('duration_minutes').fire('input');await tick();
+  let r=requests.filter(x=>x.url==='/api/live/preview').at(-1).body.rules;
+  assert.equal(r.duration_explicit,true);assert.equal(r.duration_minutes,20);
+  el('run_mode').value='PAPER';el('run_mode').fire('change');
+  el('run_mode').value='REAL_AUTO';el('run_mode').fire('change');await tick();
+  assert.equal(el('duration_minutes').value,'20');
+  assert.equal(vm.runInContext('formRules().duration_explicit',context),true);
+  assert.equal(requests.some(x=>x.url==='/api/live/start'),false);
+});

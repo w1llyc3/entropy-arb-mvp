@@ -144,7 +144,7 @@ def test_attended_scope_cannot_leak_into_standard(tmp_path,monkeypatch):
     from entropy_arb.auto_single_cycle import policy_from_rules
     root,paths,now=auto_artifacts(tmp_path,monkeypatch)
     paths['resume']=str(root/'absent.json')
-    p=policy_from_rules({'supervision':'ATTENDED_AWAKE'})
+    p=policy_from_rules({'supervision':'ATTENDED_AWAKE','duration_minutes':60,'duration_explicit':True})
     result=evaluate(root,paths,now=now,attended_policy=p)
     assert result['manual_entry_evidence_ready']
     assert result['test_mode']=='ATTENDED_AWAKE_SINGLE_CYCLE'
@@ -173,7 +173,7 @@ def test_bounded_fault_validation_without_timed_hold_keeps_required_evidence(tmp
         for case in row['scenarios']:
             if case['fault']=='read_retry':case['fault']='none'
     p.write_text(json.dumps(row))
-    kwargs={'attended_policy':policy_from_rules({'supervision':'ATTENDED_AWAKE'})} if scope=='attended' else {'manual_awake_only':True}
+    kwargs={'attended_policy':policy_from_rules({'supervision':'ATTENDED_AWAKE','duration_minutes':60,'duration_explicit':True})} if scope=='attended' else {'manual_awake_only':True}
     result=evaluate(root,paths,now=now,**kwargs)
     assert result['manual_entry_evidence_ready'] is (fault is None)
     assert result['minimum_soak_seconds']==0 and result['validation_policy']=='FAULT_MATRIX'
@@ -186,7 +186,7 @@ def test_bounded_fault_validation_without_timed_hold_keeps_required_evidence(tmp
 def test_attended_scope_rejects_expansion_before_any_waiver(tmp_path,monkeypatch,change):
     from entropy_arb.auto_single_cycle import policy_from_rules
     root,paths,now=artifacts(tmp_path,monkeypatch)
-    p=policy_from_rules({'supervision':'ATTENDED_AWAKE'});p.update(change)
+    p=policy_from_rules({'supervision':'ATTENDED_AWAKE','duration_minutes':60,'duration_explicit':True});p.update(change)
     with pytest.raises(RecoveryRequired):evaluate(root,paths,now=now,attended_policy=p)
 
 
