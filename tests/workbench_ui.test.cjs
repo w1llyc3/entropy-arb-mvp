@@ -281,3 +281,17 @@ test('terminal real session stays visible in real mode but does not overwrite PA
   assert.equal(el('state').textContent,'未运行');
   assert.equal(el('execution-state').textContent,'观察 / 模拟');
 });
+
+test('unlimited real duration is explicit, saved as zero, and never starts execution',async()=>{
+  const {el,context,requests}=await setup();
+  el('run_mode').value='REAL_AUTO';el('run_mode').fire('change');await tick();
+  el('duration_minutes').value='0';el('duration_minutes').fire('input');await tick();
+  assert.equal(el('duration_minutes').min,'0');
+  assert.match(el('duration-label').textContent,/0 = 不限时/);
+  assert.match(el('live-policy').textContent,/不限时单轮/);
+  await vm.runInContext('saveLiveDraft()',context);
+  const saved=requests.find(r=>r.url==='/api/live/draft');assert.equal(saved.body.rules.duration_minutes,0);
+  assert.equal(requests.filter(r=>r.url==='/api/live/start').length,0);
+  el('run_mode').value='OBSERVATION';el('run_mode').fire('change');await tick();
+  assert.equal(el('duration_minutes').min,'1');
+});

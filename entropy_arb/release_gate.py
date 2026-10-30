@@ -88,6 +88,12 @@ def evaluate(root,paths,*,now=None,accounts=None,manual_awake_only=False,attende
             and s.get('supervision')=='ATTENDED_AWAKE' and s.get('direction')=='SELL_ENTROPY'
             and s.get('passed') is True and s.get('positions_flat') is True and s.get('network_attempts')==0}
         checks['attended_fault_coverage']=bool(auto_soak and expected_faults<=checked_faults)
+        if attended_policy['entry_wait_seconds']==0:
+            unlimited_faults={s.get('fault') for s in soak.get('scenarios',[]) if isinstance(s,dict)
+                and s.get('supervision')=='ATTENDED_AWAKE' and s.get('direction')=='SELL_ENTROPY'
+                and s.get('unlimited') is True and s.get('passed') is True
+                and s.get('positions_flat') is True and s.get('network_attempts')==0}
+            checks['unlimited_fault_coverage']=bool(auto_soak and expected_faults<=unlimited_faults)
     checks['validation_timestamps']=False
     try:
         began=datetime.fromisoformat(soak['started_utc'].replace('Z','+00:00')).timestamp()

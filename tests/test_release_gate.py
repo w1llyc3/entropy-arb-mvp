@@ -203,3 +203,14 @@ def test_awake_only_keeps_all_other_gates(tmp_path,monkeypatch,fault):
         if fault=='wrong-source':row['candidate_sha256']='bad'
         p.write_text(json.dumps(row))
     assert not evaluate(root,paths,now=now,manual_awake_only=True,**kwargs)['manual_entry_evidence_ready']
+
+def test_unlimited_attended_requires_its_own_completed_fault_coverage(tmp_path,monkeypatch):
+    from entropy_arb.auto_single_cycle import policy_from_rules
+    root,paths,now=auto_artifacts(tmp_path,monkeypatch)
+    policy=policy_from_rules({'supervision':'ATTENDED_AWAKE','duration_minutes':0})
+    assert 'unlimited_fault_coverage' in evaluate(root,paths,now=now,attended_policy=policy)['blockers']
+    path=Path(paths['soak']);row=json.loads(path.read_text())
+    for case in row['scenarios']:
+        if case.get('supervision')=='ATTENDED_AWAKE':case['unlimited']=True
+    path.write_text(json.dumps(row))
+    assert evaluate(root,paths,now=now,attended_policy=policy)['manual_entry_evidence_ready']

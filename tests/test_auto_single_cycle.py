@@ -418,3 +418,75 @@ def test_buy_entropy_limits_scope_and_last_second_signal():
     validate_entry_market(op,books,'BUY_ENTROPY')
     close=limits(view,reducing=True,direction='BUY_ENTROPY')
     assert close['entropy']<=D(view['entropy_bid']) and close['lighter']>=D(view['lighter_ask'])
+
+@pytest.fixture
+def unlimited_cycle(tmp_path):
+    from entropy_arb.auto_single_cycle import policy_from_rules
+    clock=[100.];b=Backend();j=CycleJournal(tmp_path/'unlimited.sqlite')
+    c=SingleCycle(j,b,now=lambda:clock[0],policy=policy_from_rules({'supervision':'ATTENDED_AWAKE','duration_minutes':0}))
+    c.authorize(live_enabled=True)
+    yield c,b,j,clock
+    j.close()
+
+
+def test_unlimited_wait_survives_days_then_completes_only_one_pair(unlimited_cycle):
+    c,b,j,t=unlimited_cycle
+    async def flow():
+        b.view['quotes_valid']=False
+        t[0]+=3*86400
+        assert (await c.tick())['state']=='WAITING' and not b.sent
+        assert j.load()['deadline'] is None
+        b.view['quotes_valid']=True
+        await c.tick();assert b.sent==['entry']
+        t[0]+=3*86400
+        await c.tick();assert b.sent==['entry']  # No time-only liquidation.
+        b.view.update(entropy_bid='100',entropy_ask='100.001',lighter_bid='100',lighter_ask='100.01')
+        await c.tick();assert b.sent==['entry','exit1']
+        assert (await c.tick())['state']=='DONE'
+        await c.tick();assert b.sent==['entry','exit1']
+    asyncio.run(flow())
+
+
+@pytest.mark.parametrize('fault',['loss','unknown_fee','partial','stop','restart','clock'])
+def test_unlimited_retains_owned_exit_and_no_reentry(unlimited_cycle,fault):
+    c,b,j,t=unlimited_cycle
+    async def flow():
+        await c.tick();t[0]+=86400
+        if fault=='loss':b.view['pnl_before_funding']='-.25'
+        elif fault=='unknown_fee':b.view['pnl_before_funding']=None
+        elif fault=='partial':b.view['positions']['lighter']='.05'
+        elif fault=='restart':c.recover()
+        elif fault=='clock':c.stop('CLOCK_OR_SCHEDULER_INTERRUPTION')
+        else:c.stop()
+        await c.tick();assert b.sent==['entry','exit1']
+        assert (await c.tick())['state']=='DONE'
+        await c.tick();assert len(b.sent)==2
+    asyncio.run(flow())
+
+
+def test_unlimited_read_retry_can_be_stopped_without_an_order(unlimited_cycle):
+    c,b,j,t=unlimited_cycle;original=b.inspect
+    async def unavailable():raise ObservationUnavailable('READ_RATE_LIMITED')
+    b.inspect=unavailable;t[0]+=86400
+    assert asyncio.run(c.tick())['state']=='WAITING_EVIDENCE'
+    c.stop();b.inspect=original
+    assert asyncio.run(c.tick())['state']=='EXPIRED'
+    assert not b.sent and not j.load()['entry_used']
+
+
+def test_unlimited_unknown_does_not_resubmit(unlimited_cycle):
+    c,b,j,t=unlimited_cycle
+    asyncio.run(c.tick());b.view['operations'][0]['legs'][0]['outcome']='unknown'
+    t[0]+=86400;asyncio.run(c.tick());asyncio.run(c.tick())
+    assert b.sent==['entry'] and j.load()['entry_disabled']
+
+@pytest.mark.parametrize('failed_read',[False,True])
+def test_finite_deadline_is_rechecked_after_waiting_for_account(cycle,failed_read):
+    c,b,j,t=cycle;original=b.inspect
+    async def slow():
+        t[0]+=3601
+        if failed_read:raise ObservationUnavailable('READ_NETWORK_UNAVAILABLE')
+        return await original()
+    b.inspect=slow
+    s=asyncio.run(c.tick())
+    assert not b.sent and s['state'] in ('EXPIRED','RECOVERY_REQUIRED')

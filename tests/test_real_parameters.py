@@ -23,7 +23,7 @@ def rules(**updates):
 
 @pytest.mark.parametrize('updates',[
     {'order_usd':12},{'order_usd':True},{'order_usd':float('nan')},{'entry_bps':float('inf')},
-    {'duration_minutes':1.5},{'duration_minutes':True},{'duration_minutes':0},{'duration_minutes':1441},
+    {'duration_minutes':1.5},{'duration_minutes':True},{'duration_minutes':-1},{'duration_minutes':1441},
     {'max_inventory_usd':5},{'max_unhedged_usd':5},{'slippage_bps':6},{'max_loss_usd':12},
     {'fee_entropy_bps':-1},{'fee_entropy_bps':True},{'symbol':'NBIS'},{'strategy':'PASSIVE'},
     {'env_file':'outside.env'},{'max_entries':100},

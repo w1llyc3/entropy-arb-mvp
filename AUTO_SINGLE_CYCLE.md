@@ -11,7 +11,7 @@ Code availability is not deployment approval or evidence of real fills.
 The dashboard now offers an explicit attended-test checkbox within the same
 spread-triggered session. It freezes `supervision=ATTENDED_AWAKE` into the saved
 policy, receipt, worker policy file, journal and execution ledger. This scope
-requires SNDK SELL_ENTROPY, one entry, at most $11 per leg, at most 60 minutes,
+requires SNDK SELL_ENTROPY, one entry, at most $11 per leg, a finite duration (up to 60 minutes) or explicit unlimited duration,
 and a loss trigger at most $0.25. The user confirms staying present and keeping
 the host awake; the checkbox is a declaration, not proof of human presence.
 Closing the browser does not stop the worker. Existing clock discontinuity,
@@ -62,7 +62,8 @@ ledger. Status/report shows the applied values. Running sessions cannot be edite
 - Opening order, per-venue inventory and unhedged budget have a $11 hard ceiling; each is independently editable below it. Order amount must fit both inventory and unhedged budgets.
   The common quantity grid must also satisfy actual minimum quantity/notional.
   The runner never raises $11 to meet an exchange minimum.
-- Entry wait / session deadline 60 minutes. Once expired, no new entry; existing
+- Finite session duration defaults to 60 minutes; duration 0 explicitly selects
+  an unlimited single cycle. Finite expiry disables new entry; existing
   managed inventory enters reduction. A flat, expired session is not a trade.
 - Confirmed-fill cash flow plus executable mark triggers reduction at -$0.25.
   Unknown fees also trigger reduction once quantity ownership is verified.
@@ -179,7 +180,7 @@ quantity at the recorded observation, not final funding/financial settlement.
 
 Amounts/inventory/unhedged limits: $0.01..$11; order <= both risk budgets.
 Loss trigger: $0.01..inventory limit (default $0.25). Duration: integer
-1..1440 minutes. Limit slippage: 0..5 bps, also enforced before SDK dispatch.
+0 (unlimited) or 1..1440 minutes. Limit slippage: 0..5 bps, also enforced before SDK dispatch.
 Entry/exit thresholds must be finite and form a positive gap after cost budget.
 Cost estimates are finite/nonnegative (each <=1000 bps); they are not exchange
 fee overrides. Buffer =2*(Entropy fee + Lighter fee)+4*slippage+funding reserve.
@@ -259,3 +260,17 @@ Standard/unattended release still requires stability and recovery evidence;
 this change does not authorize unattended trading. Extended stability runs can
 be scheduled deliberately for deployment or significant execution changes,
 without imposing a fixed wait on every attended test iteration.
+
+
+## Explicit unlimited single cycle (2026-10-30)
+
+The operator may save duration_minutes=0 (entry_wait_seconds=0). Its immutable
+cycle journal stores deadline=null, never Infinity or an arbitrary far-future
+date. It can wait for an executable signal beyond 60 minutes and does not reduce
+solely due to elapsed time. Manual stop, loss/unknown fees, inventory imbalance,
+UNKNOWN orders, stale books, process restart and clock discontinuity protections
+remain active. This still permits only one entry and four reduction attempts,
+requires attendance and an awake host, and never authorizes continuous reentry.
+Old finite policies, hashes and deadlines are unchanged. Existing terminal
+sessions are never revived. The new choice requires its own completed unlimited
+fault cases and retained-ledger checks; startup remains a separate user action.

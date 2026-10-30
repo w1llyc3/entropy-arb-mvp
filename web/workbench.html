@@ -11,7 +11,7 @@ input[type=checkbox]{width:auto;margin-right:6px;accent-color:var(--green)}
 <div class="layout"><aside><section class="panel"><div class="eyebrow">01 / SESSION RULES</div><h2>定义本次运行</h2><form id="rules-form">
 <label for="symbol">研究资产 / Session 标的</label><select id="symbol" disabled><option value="SNDK">Sandisk · SNDK</option></select><p id="asset-status" class="muted">正在读取资产目录…</p>
 <label for="run_mode">Session 模式</label><select id="run_mode"><option value="OBSERVATION" selected>仅观察 · 不产生模拟订单</option><option value="PAPER">盘口模拟 · 虚拟资金与订单</option><option value="REAL_AUTO">实盘单轮 · 价差触发（仅 SNDK）</option></select>
-<label><input type="checkbox" id="attended"> 有人值守测试：我全程在场并保持电脑唤醒</label><small>仅 SNDK 卖 Entropy / 买 Lighter，一组开仓，每腿 ≤ $11，最长 60 分钟，亏损触发 ≤ $0.25。此范围不要求 Windows 休眠证据；不会把休眠标为已验证。关闭网页不会自动平仓。</small>
+<label><input type="checkbox" id="attended"> 有人值守测试：我全程在场并保持电脑唤醒</label><small>仅 SNDK 卖 Entropy / 买 Lighter，一组开仓，每腿 ≤ $11，可选不限时，仍需全程值守，亏损触发 ≤ $0.25。此范围不要求 Windows 休眠证据；不会把休眠标为已验证。关闭网页不会自动平仓。</small>
 <label for="strategy">执行方式</label><select id="strategy"><option value="SPREAD">价差触发套利 · 第一阶段</option><option disabled>被动挂单＋对冲 · 后续阶段</option></select>
 <label for="direction">开仓方向</label><select id="direction"><option value="BUY_ENTROPY">买 Entropy / 卖 Lighter</option><option value="SELL_ENTROPY">卖 Entropy / 买 Lighter</option></select>
 <label for="entry_bps">开仓最低净价差（bps）</label><input id="entry_bps" type="number" value="10" min="0" max="10000" step="0.1" required>
@@ -20,7 +20,7 @@ input[type=checkbox]{width:auto;margin-right:6px;accent-color:var(--green)}
 <label for="order_usd">单次每腿金额（USD）</label><input id="order_usd" type="number" value="11" min="0.01" max="25" step="0.01" required>
 <label for="max_inventory_usd">每腿最大库存（USD）</label><input id="max_inventory_usd" type="number" value="22" min="0.01" max="25" step="0.01" required>
 <label for="max_unhedged_usd">最大未对冲敞口（USD）</label><input id="max_unhedged_usd" type="number" value="11" min="0.01" max="25" step="0.01" required>
-<label for="duration_minutes">Session 时长（分钟，含暂停）</label><input id="duration_minutes" type="number" value="60" min="1" max="1440" step="1" required>
+<label id="duration-label" for="duration_minutes">Session 时长（分钟，含暂停）</label><input id="duration_minutes" type="number" value="60" min="1" max="1440" step="1" required>
 <label for="fee_entropy_bps">Entropy 单边费率预估（bps，触发预算）</label><input id="fee_entropy_bps" type="number" value="0.9" min="0" max="1000" step="0.01" required>
 <label for="fee_lighter_bps">Lighter 单边费率预估（bps，触发预算）</label><input id="fee_lighter_bps" type="number" value="0" min="0" max="1000" step="0.01" required>
 <label for="slippage_bps">每腿限价滑点上限（bps）</label><input id="slippage_bps" type="number" value="1" min="0" max="1000" step="0.01" required>

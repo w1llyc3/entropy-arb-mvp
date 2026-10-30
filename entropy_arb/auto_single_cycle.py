@@ -46,7 +46,7 @@ def normalize_policy(value):
             if not number.is_finite() or not D(low)<=number<=D(high):raise ValueError()
             p[key]=format(number.normalize(),'f')
         seconds=p['entry_wait_seconds']
-        if type(seconds) is not int or not 60<=seconds<=86400:raise ValueError()
+        if type(seconds) is not int or not (seconds==0 or 60<=seconds<=86400):raise ValueError()
         if D(p['order_usd'])>min(D(p['max_inventory_usd']),D(p['max_unhedged_usd'])):raise ValueError()
         if D(p['exit_residual_bps'])>=D(p['entry_net_bps'])+D(p['cost_buffer_bps']):raise ValueError()
         if D(p['max_loss_usd'])>D(p['max_inventory_usd']):raise ValueError()
@@ -66,8 +66,8 @@ def normalize_policy(value):
             p['cost_estimates']=parsed
     except Exception:
         if p.get('supervision')=='ATTENDED_AWAKE':
-            raise RecoveryRequired('attended SNDK test requires SELL_ENTROPY, one entry, <=$11/leg, <=60min, loss trigger <=$0.25, valid finite parameters') from None
-        raise RecoveryRequired('invalid real parameters: amounts <= $11, order <= inventory/unhedged, loss <= inventory, slip <=5bps, duration 1..1440min; finite values required') from None
+            raise RecoveryRequired('attended SNDK test requires SELL_ENTROPY, one entry, <=$11/leg, 0 (unlimited) or <=60min, loss trigger <=$0.25, valid finite parameters') from None
+        raise RecoveryRequired('invalid real parameters: amounts <= $11, order <= inventory/unhedged, loss <= inventory, slip <=5bps, duration 0 (unlimited) or 1..1440min; finite values required') from None
     return p
 
 
@@ -137,7 +137,7 @@ class SingleCycle:
         if live_enabled is not True:raise RecoveryRequired("explicit live session authorization required")
         if self.journal.load() is not None:raise RecoveryRequired("existing session; use recover, never reset budget")
         self.journal.save(dict(policy=self.policy,policy_hash=self.policy_hash,state="WAITING",started=self.now(),
-            deadline=self.now()+self.policy['entry_wait_seconds'],entry_used=False,entry_disabled=False,exit_count=0,reason=None),"SESSION_AUTHORIZED_ONCE")
+            deadline=self.now()+self.policy['entry_wait_seconds'] if self.policy['entry_wait_seconds'] else None,entry_used=False,entry_disabled=False,exit_count=0,reason=None),"SESSION_AUTHORIZED_ONCE")
 
     def recover(self):
         s=self.journal.load()
@@ -168,22 +168,24 @@ class SingleCycle:
         if s.get('policy_hash')!=self.policy_hash or s.get('policy')!=self.policy:
             raise RecoveryRequired('session policy changed')
         if s["state"] in ("DONE","EXPIRED"):return s
+        if (s["deadline"] is None)!=(self.policy["entry_wait_seconds"]==0):raise RecoveryRequired("deadline does not match frozen policy")
+        def expired():return s["deadline"] is not None and self.now()>=s["deadline"]
         # The runner still checks STOP and continuity every second while waiting.
         # Do not extend the session deadline or use a cached account observation.
-        if not s['entry_used'] and not s['entry_disabled'] and self.now()<min(s.get('next_read_at',0),s['deadline']):return s
+        if not s['entry_used'] and not s['entry_disabled'] and not expired() and self.now()<s.get('next_read_at',0):return s
         try:view=await self.backend.inspect()
         except ObservationUnavailable as exc:
             s['last_read_error']=exc.code
             s['last_read_failure_at']=self.now()
             s['read_failures']=s.get('read_failures',0)+1
             # Never reset a consumed entry budget, recovery/stop flag or deadline.
-            if not s['entry_used'] and not s['entry_disabled'] and self.now()<s['deadline'] and s['state'] in ('WAITING','WAITING_EVIDENCE'):
+            if not s['entry_used'] and not s['entry_disabled'] and not expired() and s['state'] in ('WAITING','WAITING_EVIDENCE'):
                 s['consecutive_read_failures']=s.get('consecutive_read_failures',0)+1
                 s['next_read_at']=self.now()+min(30,2**min(5,s['consecutive_read_failures']-1))
                 s.update(state='WAITING_EVIDENCE',reason=exc.code)
                 self.journal.save(s,'READ_RETRY_NO_ORDER');return s
             s.update(state='RECOVERY_REQUIRED',entry_disabled=True,reason=exc.code)
-            s.setdefault('stop_reason','ENTRY_DEADLINE_REACHED' if self.now()>=s['deadline'] else exc.code)
+            s.setdefault('stop_reason','ENTRY_DEADLINE_REACHED' if expired() else exc.code)
             self.journal.save(s,'READ_FAILURE_QUERY_ONLY');return s
         s['observation']={k:view.get(k) for k in ('positions','positions_match','quotes_valid',
             'fees_complete','pnl_before_funding','evidence_errors')}
@@ -216,7 +218,7 @@ class SingleCycle:
         positions={v:D(str(view["positions"][v])) for v in ("entropy","lighter")}
         if not all(q.is_finite() for q in positions.values()):
             raise RecoveryRequired('nonfinite exchange position')
-        if all(q==0 for q in positions.values()) and (s["entry_used"] or s["entry_disabled"] or self.now()>=s["deadline"]):
+        if all(q==0 for q in positions.values()) and (s["entry_used"] or s["entry_disabled"] or expired()):
             s['termination_reason']=s.get('stop_reason') or s.get('reason') or ('ENTRY_DEADLINE_REACHED' if not s['entry_used'] else 'CYCLE_COMPLETED')
             s.update(state="DONE" if s["entry_used"] else "EXPIRED",financial_complete=bool(view.get("fees_complete")),
                      reason="FLAT_CONFIRMED_BY_EXCHANGE",ended=self.now())
@@ -228,7 +230,7 @@ class SingleCycle:
                 self.journal.save(s,"STALE_QUOTES_NO_BLIND_EXIT")
             return s
         if not any(positions.values()):
-            if s["entry_used"] or s["entry_disabled"] or self.now()>=s["deadline"]:return s
+            if s["entry_used"] or s["entry_disabled"] or expired():return s
             if entry-D(self.policy['cost_buffer_bps'])<D(self.policy['entry_net_bps']):return s
             # Commit lifetime budget before creating intent or invoking transport.
             s.update(entry_used=True,state="ENTRY_INTENT",reason=None)
@@ -248,7 +250,7 @@ class SingleCycle:
         imbalanced=positions['entropy']+positions['lighter']!=0 or positions['entropy']*sign<0 or positions['lighter']*sign>0
         over_cap=any(abs(q)*D(str(view[v+('_ask' if q<0 else '_bid')]))>D(self.policy['max_inventory_usd']) for v,q in positions.items())
         unhedged=abs(positions['entropy']+positions['lighter'])*max(D(str(view[v+'_ask'])) for v in positions)>D(self.policy['max_unhedged_usd'])
-        reducing=s['entry_disabled'] or loss or imbalanced or over_cap or unhedged or exit_edge<=D(self.policy['exit_residual_bps']) or self.now()>=s['deadline']
+        reducing=s['entry_disabled'] or loss or imbalanced or over_cap or unhedged or exit_edge<=D(self.policy['exit_residual_bps']) or expired()
         if reducing:
             if s["exit_count"]>=4:
                 s.update(state="RECOVERY_REQUIRED",entry_disabled=True,reason="EXIT_BUDGET_EXHAUSTED")
