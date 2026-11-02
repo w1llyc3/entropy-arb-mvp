@@ -21,7 +21,7 @@ from .auto_single_cycle import POLICY, POLICY_HASH, CycleJournal, SingleCycle,po
 from .continuity import ClockContinuity
 from .live_check import run as command
 from .live_execution import LIVE_ACK
-from .live_transport import read_operator_env,ExchangeReadError
+from .live_transport import read_operator_env,ExchangeReadError,read_error_code
 from .ownership import AccountLease,OwnerLock
 from .paper_session import PaperSession
 from .release_gate import require_manual_entry_evidence
@@ -72,7 +72,7 @@ def command_error_code(exc):
     }
     if isinstance(exc,(ObservationUnavailable,PrepareNotSent)):return exc.code
     if isinstance(exc,EntryPreparationError):return exc.code
-    if isinstance(exc,ExchangeReadError) and type(exc.status) is int:return 'READ_HTTP_'+str(exc.status)
+    if isinstance(exc,ExchangeReadError):return read_error_code(exc)
     if type(exc) is RecoveryRequired and str(exc)=='unified collateral coverage incomplete; no guessed funds' and type(exc.__context__) is ValueError:
         detail={'domain changed':'UNIFIED_COLLATERAL_DOMAIN_CHANGED','stale':'UNIFIED_COLLATERAL_STALE'}
         if str(exc.__context__) in detail:return detail[str(exc.__context__)]
@@ -151,11 +151,8 @@ class RealBackend:
         except ExchangeReadError as exc:
             # Only retry classified failures of this query-only operation.
             # Auth, schema, account and submission errors remain fail-closed.
-            if exc.status==429:raise ObservationUnavailable('READ_RATE_LIMITED') from None
-            if exc.status in (408,500,502,503,504) or (exc.status is None and exc.category in (
-                'TimeoutError','ServerTimeoutError','ConnectionTimeoutError','SocketTimeoutError',
-                'ClientConnectorError','ClientConnectionResetError','ServerDisconnectedError')):
-                raise ObservationUnavailable('READ_NETWORK_UNAVAILABLE') from None
+            code=read_error_code(exc)
+            if code in ('READ_RATE_LIMITED','READ_NETWORK_UNAVAILABLE'):raise ObservationUnavailable(code) from None
             raise
         for op in view['operations']:validate_scope(op,policy=self.policy)
         if sum(op['intent']=='open' for op in view['operations'])>1 or len(view['operations'])>5:
@@ -175,10 +172,6 @@ class RealBackend:
         try:return await self._prepare_open(view)
         except Exception as exc:
             code=command_error_code(exc)
-            if isinstance(exc,ExchangeReadError):
-                if exc.status==429:code='READ_RATE_LIMITED'
-                elif exc.status in (408,500,502,503,504) or (exc.status is None and exc.category in ('TimeoutError','ServerTimeoutError','ConnectionTimeoutError','SocketTimeoutError','ClientConnectorError','ClientConnectionResetError','ServerDisconnectedError')):
-                    code='READ_NETWORK_UNAVAILABLE'
             if code in ('PREPARE_PRICE_MOVED','PREPARE_DEPTH_UNAVAILABLE','OBSERVATION_WINDOW_TOO_WIDE','READ_RATE_LIMITED','READ_NETWORK_UNAVAILABLE') and empty_entry_ledger(self.state):
                 raise PrepareNotSent(code) from None
             raise EntryPreparationError(self.prepare_stage,code) from None

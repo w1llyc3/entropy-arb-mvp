@@ -29,9 +29,10 @@ def policy_hash(policy):
 
 def normalize_policy(value):
     """Canonical frozen inputs; editable thresholds never lift the $11 hard cap."""
-    if not isinstance(value,dict) or set(value)-set(POLICY)-{'cost_estimates','supervision','duration_explicit'} or set(POLICY)-set(value):
+    if not isinstance(value,dict) or set(value)-set(POLICY)-{'cost_estimates','supervision','duration_explicit','auto_restart'} or set(POLICY)-set(value):
         raise RecoveryRequired('invalid real policy fields')
     p=dict(value);policy_for(p['direction'])
+    if 'auto_restart' in p and (type(p['auto_restart']) is not bool or (p['auto_restart'] and p.get('supervision')!='ATTENDED_AWAKE')):raise RecoveryRequired('auto restart requires attended scope')
     if 'duration_explicit' in p and type(p['duration_explicit']) is not bool:raise RecoveryRequired('invalid duration choice')
     if 'supervision' in p and p['supervision']!='ATTENDED_AWAKE':raise RecoveryRequired('invalid supervision scope')
     if p['symbol']!='SNDK' or type(p['max_entries']) is not int or p['max_entries']!=1 or type(p['max_exits']) is not int or p['max_exits']!=4:
@@ -74,12 +75,13 @@ def normalize_policy(value):
 
 def policy_from_rules(rules):
     allowed={'symbol','run_mode','strategy','direction','entry_bps','exit_bps','order_usd','max_inventory_usd',
-        'max_unhedged_usd','duration_minutes','duration_explicit','fee_entropy_bps','fee_lighter_bps','slippage_bps','funding_buffer_bps','max_loss_usd','supervision'}
+        'max_unhedged_usd','duration_minutes','duration_explicit','auto_restart','fee_entropy_bps','fee_lighter_bps','slippage_bps','funding_buffer_bps','max_loss_usd','supervision'}
     if not isinstance(rules,dict) or set(rules)-allowed:raise RecoveryRequired('unknown real rule fields')
     if rules.get('symbol','SNDK')!='SNDK' or rules.get('strategy','SPREAD')!='SPREAD' or rules.get('run_mode','REAL_AUTO')!='REAL_AUTO':
         raise RecoveryRequired('real SNDK spread session required')
     p=policy_for(rules.get('direction','SELL_ENTROPY'))
     if 'supervision' in rules:p['supervision']=rules['supervision']
+    if 'auto_restart' in rules:p['auto_restart']=rules['auto_restart']
     for src,dst in dict(entry_bps='entry_net_bps',exit_bps='exit_residual_bps',order_usd='order_usd',
         max_inventory_usd='max_inventory_usd',max_unhedged_usd='max_unhedged_usd',max_loss_usd='max_loss_usd',slippage_bps='slippage_bps').items():
         if src in rules:p[dst]=rules[src]
@@ -187,6 +189,9 @@ class SingleCycle:
             # Never reset a consumed entry budget, recovery/stop flag or deadline.
             if not s['entry_used'] and not s['entry_disabled'] and not expired() and s['state'] in ('WAITING','WAITING_EVIDENCE'):
                 s['consecutive_read_failures']=s.get('consecutive_read_failures',0)+1
+                if self.policy.get('auto_restart') and s['consecutive_read_failures']>=12:
+                    s.update(state='RECOVERY_REQUIRED',entry_disabled=True,reason='READ_RETRY_EXHAUSTED',stop_reason='READ_RETRY_EXHAUSTED')
+                    self.journal.save(s,'READ_RETRY_EXHAUSTED_QUERY_UNTIL_FLAT');return s
                 s['next_read_at']=self.now()+min(30,2**min(5,s['consecutive_read_failures']-1))
                 s.update(state='WAITING_EVIDENCE',reason=exc.code)
                 self.journal.save(s,'READ_RETRY_NO_ORDER');return s
@@ -194,7 +199,7 @@ class SingleCycle:
             s.setdefault('stop_reason','ENTRY_DEADLINE_REACHED' if expired() else exc.code)
             self.journal.save(s,'READ_FAILURE_QUERY_ONLY');return s
         s['observation']={k:view.get(k) for k in ('positions','positions_match','quotes_valid',
-            'fees_complete','pnl_before_funding','evidence_errors')}
+            'fees_complete','pnl_before_funding','evidence_errors','outstanding_orders')}
         s['observation']['observed_at']=self.now()
         self.journal.save(s,'EXCHANGE_OBSERVATION')
         operations=view["operations"]

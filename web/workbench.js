@@ -8,13 +8,15 @@ let pending = null;
 let liveData=null,liveBusy=false,liveKey=null,liveKeyDirection=null;
 let livePreview=null,previewRequest=0,previousMode='OBSERVATION',paperDraft=null,realDraft=null;
 let draftPending=null, durationExplicit=false;
+const activeRun=()=>liveData?.run?.active===true;
+const liveBusySession=()=>!!liveData?.active || activeRun();
 const savedLive=()=>!!liveData?.draft?.policy_hash && liveData.draft.policy_hash===livePreview?.policy_hash;
 const numericFields=['entry_bps','exit_bps','order_usd','max_inventory_usd','max_unhedged_usd','duration_minutes','fee_entropy_bps','fee_lighter_bps','slippage_bps','funding_buffer_bps','max_loss_usd'];
-function formRules(){const r={symbol:selectedSymbol(),run_mode:el('run_mode').value,strategy:el('strategy').value,direction:el('direction').value};for(const k of numericFields)r[k]=Number(el(k).value);if(realMode())r.duration_explicit=durationExplicit;if(realMode() && el('attended').checked)r.supervision='ATTENDED_AWAKE';return r;}
-function fillRules(r){durationExplicit=r.duration_explicit===true;el('attended').checked=r.supervision==='ATTENDED_AWAKE';for(const k of [...numericFields,'direction','strategy'])if(r[k]!=null)el(k).value=String(r[k]);}
-function policyRules(p,frozen=false){return {supervision:p.supervision,direction:p.direction,strategy:'SPREAD',entry_bps:p.entry_net_bps,exit_bps:p.exit_residual_bps,order_usd:p.order_usd,max_inventory_usd:p.max_inventory_usd,max_unhedged_usd:p.max_unhedged_usd,duration_minutes:(frozen || p.duration_explicit===true)?p.entry_wait_seconds/60:0,duration_explicit:p.duration_explicit===true,max_loss_usd:p.max_loss_usd,slippage_bps:p.slippage_bps,fee_entropy_bps:p.cost_estimates?.fee_entropy_bps??'.9',fee_lighter_bps:p.cost_estimates?.fee_lighter_bps??'0',funding_buffer_bps:p.cost_estimates?.funding_buffer_bps??'1'};}
+function formRules(){const r={symbol:selectedSymbol(),run_mode:el('run_mode').value,strategy:el('strategy').value,direction:el('direction').value};for(const k of numericFields)r[k]=Number(el(k).value);if(realMode()){r.duration_explicit=durationExplicit;if(el('auto-restart').checked)r.auto_restart=true;}if(realMode() && el('attended').checked)r.supervision='ATTENDED_AWAKE';return r;}
+function fillRules(r){el('auto-restart').checked=r.auto_restart===true;durationExplicit=r.duration_explicit===true;el('attended').checked=r.supervision==='ATTENDED_AWAKE';for(const k of [...numericFields,'direction','strategy'])if(r[k]!=null)el(k).value=String(r[k]);}
+function policyRules(p,frozen=false){return {auto_restart:p.auto_restart===true,supervision:p.supervision,direction:p.direction,strategy:'SPREAD',entry_bps:p.entry_net_bps,exit_bps:p.exit_residual_bps,order_usd:p.order_usd,max_inventory_usd:p.max_inventory_usd,max_unhedged_usd:p.max_unhedged_usd,duration_minutes:(frozen || p.duration_explicit===true)?p.entry_wait_seconds/60:0,duration_explicit:p.duration_explicit===true,max_loss_usd:p.max_loss_usd,slippage_bps:p.slippage_bps,fee_entropy_bps:p.cost_estimates?.fee_entropy_bps??'.9',fee_lighter_bps:p.cost_estimates?.fee_lighter_bps??'0',funding_buffer_bps:p.cost_estimates?.funding_buffer_bps??'1'};}
 const canPreflight=()=>{const r=liveData?.readiness;return r?.can_start_preflight??r?.ready;};
-const liveReason=code=>({PREPARE_PRICE_MOVED:'开仓准备期间价格变化；确认未创建订单，等待新机会',PREPARE_DEPTH_UNAVAILABLE:'限价内深度不足；确认未创建订单，等待新机会',COLLATERAL_INSUFFICIENT:'可用保证金不足',ACCOUNT_STALE_OR_ORDERS:'账户快照过期或存在挂单',ORDER_FILL_EVIDENCE_INCOMPLETE:'订单或成交证据不完整',ACCOUNTS_NOT_FLAT:'账户不是空仓',QUOTE_EXPIRED_INTENT_RETAINED:'报价过期；保留未发送意图，需核验',OBSERVATION_WINDOW_TOO_WIDE:'账户观测超过 5 秒，等待重新核验',READ_NETWORK_UNAVAILABLE:'查询网络暂不可用，等待重新核验',READ_RATE_LIMITED:'交易所查询限流，退避后重新核验',UNIFIED_COLLATERAL_INCOMPLETE:'统一账户保证金覆盖未核验完整，禁止下单',UNIFIED_COLLATERAL_DOMAIN_CHANGED:'资金查询期间账户模式或 DEX 配置发生变化，禁止下单',UNIFIED_COLLATERAL_STALE:'统一账户保证金快照过期，禁止下单',READ_HTTP_429:'交易所限流，本次操作已阻断',ACCOUNT_MODE_UNSUPPORTED:'账户模式不支持，禁止下单',OBSERVATION_CLOCK_INVALID:'账户观测时钟异常',BOOK_EMPTY_OR_CROSSED:'盘口为空或交叉',BOOK_LEVEL_INVALID:'盘口档位无效',OPEN_ORDER_COVERAGE_INCOMPLETE:'挂单查询覆盖不完整',ACCOUNT_ORDERS_PENDING:'账户存在待处理订单',ACCOUNT_IDENTITY_MISMATCH:'账户身份不一致',MARKET_UNAVAILABLE:'市场不可用',MARKET_IDENTITY_AMBIGUOUS:'市场身份无法唯一确认',ENTRY_DEADLINE_REACHED:'等待开仓期限已到',OPERATOR_STOP:'用户请求停止',CLOCK_OR_SCHEDULER_INTERRUPTION:'时钟或调度中断，禁止新开仓',CYCLE_COMPLETED:'本轮处理完成'}[code]||code);
+const liveReason=code=>({RUN_DEADLINE_REACHED:'运行任务已到你设置的时限',RUN_AUTHORIZED:'运行任务已授权',RESTART_RECEIPT_COMMITTED:'新一轮已登记并启动',RESTART_FINAL_GATE_FAILED:'启动前最终核验未通过',RESTART_LAUNCH_FAILED:'执行进程启动失败，需人工处理',SUPERVISOR_ERROR_REVIEW_REQUIRED:'任务控制异常，需人工处理',READ_AUTH_DENIED:'查询认证或权限失败，需人工处理',READ_RESPONSE_INVALID:'交易所响应格式异常，需人工处理',READ_UNCLASSIFIED:'未分类查询异常，需人工处理',READ_RETRY_EXHAUSTED:'连续查询重试达到12次，停止本轮并等待确认空仓',RESTART_NOT_PROVEN_SAFE:'未满足无订单、零仓位及零挂单的重开要求',RESTART_PREFLIGHT_FAILED:'重开前账户或部署核验失败，需人工处理',UNSENT_RETRY_COOLDOWN:'已确认本轮未发送订单，冷却后重新核验',RESTART_ACCOUNT_CHECK:'正在重新核验账户',ONE_CYCLE_FINISHED_NO_REENTRY:'本次单轮已结束，不再自动重开',RESTART_LIMIT_REACHED:'已达5次重开上限',CONTROL_RESTART_REVIEW_REQUIRED:'工作台重启，重开授权已停用',PREPARE_PRICE_MOVED:'开仓准备期间价格变化；确认未创建订单，等待新机会',PREPARE_DEPTH_UNAVAILABLE:'限价内深度不足；确认未创建订单，等待新机会',COLLATERAL_INSUFFICIENT:'可用保证金不足',ACCOUNT_STALE_OR_ORDERS:'账户快照过期或存在挂单',ORDER_FILL_EVIDENCE_INCOMPLETE:'订单或成交证据不完整',ACCOUNTS_NOT_FLAT:'账户不是空仓',QUOTE_EXPIRED_INTENT_RETAINED:'报价过期；保留未发送意图，需核验',OBSERVATION_WINDOW_TOO_WIDE:'账户观测超过 5 秒，等待重新核验',READ_NETWORK_UNAVAILABLE:'查询网络暂不可用，等待重新核验',READ_RATE_LIMITED:'交易所查询限流，退避后重新核验',UNIFIED_COLLATERAL_INCOMPLETE:'统一账户保证金覆盖未核验完整，禁止下单',UNIFIED_COLLATERAL_DOMAIN_CHANGED:'资金查询期间账户模式或 DEX 配置发生变化，禁止下单',UNIFIED_COLLATERAL_STALE:'统一账户保证金快照过期，禁止下单',READ_HTTP_429:'交易所限流，本次操作已阻断',ACCOUNT_MODE_UNSUPPORTED:'账户模式不支持，禁止下单',OBSERVATION_CLOCK_INVALID:'账户观测时钟异常',BOOK_EMPTY_OR_CROSSED:'盘口为空或交叉',BOOK_LEVEL_INVALID:'盘口档位无效',OPEN_ORDER_COVERAGE_INCOMPLETE:'挂单查询覆盖不完整',ACCOUNT_ORDERS_PENDING:'账户存在待处理订单',ACCOUNT_IDENTITY_MISMATCH:'账户身份不一致',MARKET_UNAVAILABLE:'市场不可用',MARKET_IDENTITY_AMBIGUOUS:'市场身份无法唯一确认',ENTRY_DEADLINE_REACHED:'等待开仓期限已到',OPERATOR_STOP:'用户请求停止',CLOCK_OR_SCHEDULER_INTERRUPTION:'时钟或调度中断，禁止新开仓',CYCLE_COMPLETED:'本轮处理完成'}[code]||code);
 const realMode=()=>el('run_mode').value==='REAL_AUTO';
 const zone = () => el("zone").value;
 const selectedSymbol = () => el("symbol").value;
@@ -30,25 +32,26 @@ async function api(path, body) {
 function controls() {
   const state = active?.state;
   const allowed = {start:["DRAFT"],pause:["OBSERVING"],resume:["PAUSED","RECOVERY_REQUIRED"],end:["DRAFT","OBSERVING","PAUSED","RECOVERY_REQUIRED","DRAINING"],"reconcile-paper":["OBSERVING","PAUSED","RECOVERY_REQUIRED","DRAINING"]};
-  document.querySelectorAll("[data-action]").forEach(b => b.disabled = busy || realMode() || !!liveData?.active || (active && sessionSymbol(active) !== selectedSymbol()) || (b.dataset.action === "reconcile-paper" && active?.mode !== "PAPER_SIMULATION") || !allowed[b.dataset.action].includes(state));
+  document.querySelectorAll("[data-action]").forEach(b => b.disabled = busy || realMode() || liveBusySession() || (active && sessionSymbol(active) !== selectedSymbol()) || (b.dataset.action === "reconcile-paper" && active?.mode !== "PAPER_SIMULATION") || !allowed[b.dataset.action].includes(state));
   el('create').textContent=realMode()?'保存实盘参数':'保存 Session';
   el('duration_minutes').min=realMode()?'0':'1';
   el('duration-label').textContent=realMode()?'Session 时长（分钟；0 = 不限时单轮）':'Session 时长（分钟，含暂停）';
-  el("create").disabled = busy || liveBusy || !!liveData?.active || !assets.length || (realMode()?(!livePreview || selectedSymbol()!=='SNDK'):!!active);
+  el("create").disabled = busy || liveBusy || liveBusySession() || !assets.length || (realMode()?(!livePreview || selectedSymbol()!=='SNDK'):!!active);
   el('live-panel').hidden=!realMode() && !liveData?.active;
   for(const id of ['paper-controls','paper-panel','paper-distribution-panel','paper-attribution-panel','paper-events-panel','paper-report-panel'])el(id).hidden=realMode();
-  for(const name of ['strategy','direction',...numericFields]) el(name).disabled=liveBusy || (realMode() && !!liveData?.active);
-  if(realMode() && liveData?.active)fillRules(policyRules(liveData.active.policy,true));
+  for(const name of ['strategy','direction',...numericFields]) el(name).disabled=liveBusy || (realMode() && liveBusySession());
+  if(realMode() && liveBusySession())fillRules(policyRules(liveData.active?.policy || liveData.run.policy,true));
   for(const name of ['order_usd','max_inventory_usd','max_unhedged_usd'])el(name).max=realMode()?'11':'25';
   el('slippage_bps').max=realMode()?'5':'1000';el('max_loss_usd').max=realMode()?'11':'25';
   const direction=realMode() && liveData?.active ? liveData.active.policy.direction : el('direction').value;
   el('live-direction').textContent=`${liveData?.active?'本轮已冻结':'待启动方向'}：${direction==='BUY_ENTROPY'?'买 Entropy / 卖 Lighter':'卖 Entropy / 买 Lighter'}。实盘按校验通过的整组参数执行，启动后冻结。`;
-  el('live-start').disabled=liveBusy || !realMode() || !savedLive() || selectedSymbol()!=='SNDK' || !!active || !!liveData?.active || !canPreflight();
-  el('attended').disabled=liveBusy || !!liveData?.active || !realMode();
+  el('live-start').disabled=liveBusy || !realMode() || !savedLive() || selectedSymbol()!=='SNDK' || !!active || liveBusySession() || !canPreflight();
+  el('attended').disabled=liveBusy || liveBusySession() || !realMode();
   el('live-start').textContent=liveBusy?'正在核验账户…':'核验账户并启动实盘单轮';
-  el('live-stop').textContent='停止并请求平仓';
+  el('live-stop').textContent=activeRun()?'停止整个任务并请求平仓':'停止并请求平仓';
   el('live-draft-status').textContent=liveData?.active?'实盘 Session 已启动，参数已冻结':savedLive()?`实盘参数已保存 · v${liveData.draft.version} · ${fmt(liveData.draft.updated)}；保存不等于启动下单。`:liveData?.draft?.version?'表单与已保存参数不同，请保存本次修改。':'实盘参数尚未保存；请点击左侧「保存实盘参数」。';
-  el('live-stop').disabled=liveBusy || !liveData?.active;
+  el('live-stop').disabled=liveBusy || !liveBusySession();
+  el('auto-restart').disabled=liveBusy || liveBusySession() || !realMode();
   el('live-resume').disabled=liveBusy || !liveData?.active || liveData.active.worker_running || !liveData.active.cycle;
 }
 async function loadReport(id) {
@@ -193,12 +196,14 @@ async function loadLive() {
     liveData=await api('/api/live');
     if(realMode() && previousMode!=='REAL_AUTO')modeChanged();
     const current=liveData.active || liveData.sessions[0];
+    const task=liveData.run?.members?.includes(current?.id)||activeRun()?liveData.run:null,taskNames={RUNNING:'运行中',COOLDOWN:'冷却中',CHECKING:'重新核验',ATTENTION:'需要人工处理',STOPPED:'已停止',COMPLETED:'已结束'};
+    el('live-run-status').textContent=task?`运行任务 ${task.id.slice(0,8)} · ${taskNames[task.status]||task.status} · 第${task.round}轮 · 重开尝试 ${task.restarts}/5${task.next_at?' · '+Math.max(0,Math.ceil(task.next_at-Date.now()/1000))+'秒后重新核验':''} · ${liveReason(task.reason)}。预算跨轮保留；完整记录见下载报告。`:'自动重开默认关闭；需要你勾选、保存并启动授权。';
     const names={LIVE_ENV_NOT_CONFIGURED:'后台尚未配置实盘服务',PINNED_RUNTIME_MISSING:'缺少固定版本执行环境',DEPLOYMENT_OPT_IN_REQUIRED:'实盘部署开关未授权',REVIEWED_COMMIT_MISMATCH:'代码版本待审核',EXECUTION_CHECKOUT_NOT_CLEAN:'执行目录有未提交文件',SOURCE_SOAK_RESUME_OR_ACCOUNT_EVIDENCE_REQUIRED:'当前代码的故障验证 / 适用恢复检查 / 账户核验未通过',PUBLIC_CONFIGURATION_UNAVAILABLE:'公开账户配置不可用'};
-    Object.assign(names,{EVIDENCE_UNAVAILABLE:'验证报告不可用',attended_fault_coverage:'有人值守范围的故障测试证据尚未通过',unlimited_fault_coverage:'不限时单轮的故障验证尚未通过',soak_current_source:'执行验证报告不对应当前代码',session_soak_min_duration:'长稳尚未完成或未通过',soak_wall_clock_min_duration:'长稳持续时间未通过',runtime_fault_validation:'执行故障验证尚未完成或未通过',validation_timestamps:'验证报告时间无效',soak_retained_ledger:'执行验证保留账本校验失败',resume_current_source:'Windows 恢复报告不对应当前代码',real_windows_resume:'Windows 恢复尚未验证',readonly_current_source:'账户检查需刷新',fresh_readonly_check:'账户检查已过期',same_account_domain:'账户匹配需重新核验',native_sdk:'执行环境需核验',flat_accounts_and_zero_fee_policy:'仓位、挂单或费率检查需核验',historical_execution_contract:'历史成交查询需核验'});
+    Object.assign(names,{restart_fault_coverage:'自动重开范围故障验证尚未通过',EVIDENCE_UNAVAILABLE:'验证报告不可用',attended_fault_coverage:'有人值守范围的故障测试证据尚未通过',unlimited_fault_coverage:'不限时单轮的故障验证尚未通过',soak_current_source:'执行验证报告不对应当前代码',session_soak_min_duration:'长稳尚未完成或未通过',soak_wall_clock_min_duration:'长稳持续时间未通过',runtime_fault_validation:'执行故障验证尚未完成或未通过',validation_timestamps:'验证报告时间无效',soak_retained_ledger:'执行验证保留账本校验失败',resume_current_source:'Windows 恢复报告不对应当前代码',real_windows_resume:'Windows 恢复尚未验证',readonly_current_source:'账户检查需刷新',fresh_readonly_check:'账户检查已过期',same_account_domain:'账户匹配需重新核验',native_sdk:'执行环境需核验',flat_accounts_and_zero_fee_policy:'仓位、挂单或费率检查需核验',historical_execution_contract:'历史成交查询需核验'});
     el('live-readiness').textContent=canPreflight()?'可以开始只读核验；点击启动后会先查账户，通过后才启动执行进程。'+(liveData.readiness.scope==='ATTENDED_AWAKE_SINGLE_CYCLE'?' 本轮限定有人值守、保持唤醒；Windows 恢复仍未验证。':''):'开仓已阻断：'+liveData.readiness.blockers.map(k=>names[k]||k).join('；');
     el('mode-badge').textContent=liveData.active ? '真实 Session · '+liveData.active.state : realMode()?'实盘单轮 · 尚未启动':'观察 / 模拟 · 实盘未运行';
-    if(realMode() && liveData.active)fillRules(policyRules(liveData.active.policy,true));
-    el('live-status').textContent=current ? `SNDK · ${current.policy.direction==='BUY_ENTROPY'?'买 Entropy / 卖 Lighter':'卖 Entropy / 买 Lighter'} · ${current.state} · ${current.id.slice(0,10)} · 后台${current.worker_running?'运行中':'未运行 / 状态需核验'}${current.stop_requested?' · 已请求停止开仓与收尾':''}` : '工作台后端在线；真实执行进程未启动。左侧保存参数不会开启真实下单。';
+    if(realMode() && liveBusySession())fillRules(policyRules(liveData.active?.policy || liveData.run.policy,true));
+    el('live-status').textContent=current ? `SNDK · ${current.policy.direction==='BUY_ENTROPY'?'买 Entropy / 卖 Lighter':'卖 Entropy / 买 Lighter'} · ${current.state==='EXPIRED'?'已停止':current.state} · ${current.id.slice(0,10)} · 后台${current.worker_running?'运行中':'未运行 / 状态需核验'}${current.stop_requested?' · 已请求停止开仓与收尾':''}` : '工作台后端在线；真实执行进程未启动。左侧保存参数不会开启真实下单。';
     if(current?.cycle?.state==='WAITING_EVIDENCE')el('live-status').textContent+=' · 等待账户核验，本次未下单；查询成功且盘口新鲜后才重新判断开仓';
     const cause=current?.cycle?.termination_reason || current?.cycle?.stop_reason || current?.cycle?.reason;
     if(cause)el('live-status').textContent+=' · 原因：'+liveReason(cause);
@@ -256,13 +261,14 @@ function renderStatusCards(unavailable=false) {
   el('execution-fills-detail').textContent=`本轮 ${orders.length} 条订单记录 · ${fills.length} 条成交证据${fresh && o.fees_complete && o.pnl_before_funding!=null && Number.isFinite(Number(o.pnl_before_funding))?' · 估值 $'+Number(o.pnl_before_funding).toFixed(4)+'（未计资金费，非最终结算）':' · 最终盈亏未确认'}`;
   el('execution-state').textContent=!s||terminal?(canPreflight()?'可核验后启动':'开仓阻断'):!s.worker_running?'需恢复核验':c?.entry_disabled||s.stop_requested?'禁止新开仓':s.state==='WAITING_EVIDENCE'?'等待查询恢复':s.state==='WAITING'?'条件满足可开仓':'本轮执行中';
   const cause=c?.termination_reason||c?.stop_reason||c?.reason;
+  if(activeRun()){el('state').textContent=({RUNNING:'运行任务进行中',COOLDOWN:'等待自动重开',CHECKING:'重开前核验'})[liveData.run.status];el('execution-state').textContent=liveData.run.status==='RUNNING'?'当前轮执行中':'暂不发送订单';}
   el('execution-detail').textContent=cause?liveReason(cause):!s||terminal?'点击启动先核验账户，不会自动开启下一轮。':'仅本轮授权有效；刷新页面不会停止后台。';
 }
 async function liveCommand(action) {
   if(liveBusy)return;
-  if(action==='start' && (!realMode() || !savedLive() || selectedSymbol()!=='SNDK' || active || liveData?.active || !canPreflight()))return;
-  if(action==='start' && el('attended').checked && !confirm('确认本轮有人全程值守、电脑保持唤醒？将先只读核验账户，通过后启动一组 SNDK 价差触发交易；达到条件会发送真实订单。'))return;
-  const current=liveData?.active;if(action!=='start' && !current)return;
+  if(action==='start' && (!realMode() || !savedLive() || selectedSymbol()!=='SNDK' || active || liveBusySession() || !canPreflight()))return;
+  if(action==='start' && el('attended').checked && !confirm('确认本轮有人全程值守、电脑保持唤醒？将先只读核验账户，通过后启动一组 SNDK 价差触发交易；达到条件会发送真实订单。勾选自动重开时，确认未下单的失败轮次最多自动重开5次；成功一组后停止。'))return;
+  const current=liveData?.active || (activeRun()?liveData.sessions.find(s=>s.id===liveData.run.current_sid):null);if(action!=='start' && !current)return;
   liveBusy=true;controls();el('error').textContent='';
   const rules=formRules(),signature=JSON.stringify(rules);
   if(action==='start' && (!liveKey || liveKeyDirection!==signature)){liveKey=crypto.randomUUID();liveKeyDirection=signature;}
@@ -272,16 +278,16 @@ async function liveCommand(action) {
   } catch(error){el('error').textContent=error.message;}
   finally {await loadLive();liveBusy=false;controls();}
 }
-async function downloadLive(id) {
-  try {const result=await api(`/api/live/${id}/report`),url=URL.createObjectURL(new Blob([JSON.stringify(result,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download=`real-sndk-${id}.json`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
+async function downloadLive(id,run=false) {
+  try {const result=await api(run?`/api/live-run/${id}/report`:`/api/live/${id}/report`),url=URL.createObjectURL(new Blob([JSON.stringify(result,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download=`real-sndk-${id}.json`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
   catch(error){el('error').textContent=error.message;}
 }
 el('live-start').addEventListener('click',()=>liveCommand('start'));
 el('live-stop').addEventListener('click',()=>liveCommand('stop'));
 el('live-resume').addEventListener('click',()=>liveCommand('resume'));
-el('live-download').addEventListener('click',()=>{const s=liveData?.active||liveData?.sessions[0];if(s)downloadLive(s.id);});
+el('live-download').addEventListener('click',()=>{const s=liveData?.active||liveData?.sessions[0];if(liveData?.run && liveData.run.current_sid===s?.id)downloadLive(liveData.run.id,true);else if(s)downloadLive(s.id);});
 async function saveLiveDraft(){
-  if(liveBusy || !livePreview || liveData?.active)return;
+  if(liveBusy || !livePreview || liveBusySession())return;
   const rules=formRules(),signature=JSON.stringify(rules);
   if(!draftPending || draftPending.signature!==signature)draftPending={signature,key:crypto.randomUUID(),version:liveData?.draft?.version||0};
   liveBusy=true;controls();el('error').textContent='';
@@ -291,11 +297,11 @@ async function saveLiveDraft(){
   }catch(error){el('error').textContent=error.message;}
   finally{await loadLive();liveBusy=false;controls();}
 }
-function renderLivePolicy(p,frozen=false){el('live-policy').textContent=`${frozen?'本轮实际参数（已冻结）':'后台校验后的待启动参数'}${p.supervision==='ATTENDED_AWAKE'?' · 有人值守 / 保持唤醒':''}：净开仓 ≥${p.entry_net_bps} bps；退出剩余价差 ≤${p.exit_residual_bps} bps；成本预留 ${p.cost_buffer_bps} bps；每腿 $${p.order_usd}；库存 $${p.max_inventory_usd} / 腿；未对冲上限 $${p.max_unhedged_usd}；${p.entry_wait_seconds===0?'不限时单轮（不因时长自动结束）':'时长 '+p.entry_wait_seconds/60+' 分钟'}；亏损 $${p.max_loss_usd} 触发减仓；每腿限价滑点 ${p.slippage_bps} bps。`;
+function renderLivePolicy(p,frozen=false){el('live-policy').textContent=`${frozen?'本轮实际参数（已冻结）':'后台校验后的待启动参数'}${p.supervision==='ATTENDED_AWAKE'?' · 有人值守 / 保持唤醒':''}：净开仓 ≥${p.entry_net_bps} bps；退出剩余价差 ≤${p.exit_residual_bps} bps；成本预留 ${p.cost_buffer_bps} bps；每腿 $${p.order_usd}；库存 $${p.max_inventory_usd} / 腿；未对冲上限 $${p.max_unhedged_usd}；${p.entry_wait_seconds===0?'不限时单轮（不因时长自动结束）':'时长 '+p.entry_wait_seconds/60+' 分钟'}；亏损 $${p.max_loss_usd} 触发减仓；每腿限价滑点 ${p.slippage_bps} bps；未下单自动重开：${p.auto_restart?'开启（最多5次）':'关闭'}。`;
 }
 async function previewLive(){
   const request=++previewRequest;livePreview=null;controls();
-  if(!realMode() || liveData?.active)return;
+  if(!realMode() || liveBusySession())return;
   const signature=JSON.stringify(formRules());
   try{const result=await api('/api/live/preview',{rules:formRules()});if(request!==previewRequest || signature!==JSON.stringify(formRules()) || !realMode())return;livePreview=result;renderLivePolicy(result.policy);}
   catch(error){if(request===previewRequest)el('live-policy').textContent='实盘参数未通过校验：'+error.message;}
@@ -304,14 +310,15 @@ async function previewLive(){
 function modeChanged(){
   if(realMode()){
     if(previousMode!=='REAL_AUTO')paperDraft=formRules();
-    if(!liveData?.active)fillRules(realDraft || (liveData?.draft?.policy?policyRules(liveData.draft.policy):{...policyRules(liveData?.policy || {direction:'BUY_ENTROPY',entry_net_bps:'4',exit_residual_bps:'2',order_usd:'11',max_inventory_usd:'11',max_unhedged_usd:'11',entry_wait_seconds:3600,max_loss_usd:'.25',slippage_bps:'1'}),direction:el('direction').value}));
-  }else if(previousMode==='REAL_AUTO'){realDraft={...formRules(),duration_explicit:durationExplicit};if(paperDraft)fillRules(paperDraft);}
+    if(!liveBusySession())fillRules(realDraft || (liveData?.draft?.policy?policyRules(liveData.draft.policy):{...policyRules(liveData?.policy || {direction:'BUY_ENTROPY',entry_net_bps:'4',exit_residual_bps:'2',order_usd:'11',max_inventory_usd:'11',max_unhedged_usd:'11',entry_wait_seconds:3600,max_loss_usd:'.25',slippage_bps:'1'}),direction:el('direction').value}));
+  }else if(previousMode==='REAL_AUTO'){realDraft={...formRules(),auto_restart:el('auto-restart').checked,duration_explicit:durationExplicit};if(paperDraft)fillRules(paperDraft);}
   previousMode=el('run_mode').value;previewLive();controls();updateAsset();renderStatusCards();
 }
 el('run_mode').addEventListener('change',modeChanged);
 for(const name of ['direction','strategy',...numericFields])el(name).addEventListener('input',()=>{if(name==='duration_minutes' && realMode())durationExplicit=Number(el(name).value)>0;previewLive();});
 el('direction').addEventListener('change',previewLive);
 el('attended').addEventListener('change',previewLive);
+el('auto-restart').addEventListener('change',previewLive);
 el("symbol").addEventListener("change",() => {
   market=null;report=null;marketRequest++;reportRequest++;draw();updateAsset();controls();
   el("report").textContent="";el("download").disabled=true;

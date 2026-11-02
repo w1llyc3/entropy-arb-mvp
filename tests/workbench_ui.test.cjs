@@ -310,3 +310,20 @@ test('legacy finite draft becomes unlimited; only duration input opts into expir
   assert.equal(vm.runInContext('formRules().duration_explicit',context),true);
   assert.equal(requests.some(x=>x.url==='/api/live/start'),false);
 });
+
+
+test('auto restart defaults off, requires opt-in, and cooling task can be stopped',async()=>{
+  const {el,live,context,requests}=await setup();
+  el('run_mode').value='REAL_AUTO';el('run_mode').fire('change');await tick();
+  assert.equal(vm.runInContext('formRules().auto_restart',context),undefined);
+  el('auto-restart').checked=true;el('auto-restart').fire('change');await tick();
+  assert.equal(vm.runInContext('formRules().auto_restart',context),true);
+  live.run={id:'task',active:true,status:'COOLDOWN',current_sid:'child',round:1,restarts:0,reason:'UNSENT_RETRY_COOLDOWN',policy:{...live.policy,auto_restart:true}};
+  live.sessions=[{id:'child',state:'EXPIRED',policy:live.run.policy,orders:[],fills:[],events:[]}];
+  await vm.runInContext('loadLive()',context);vm.runInContext('controls()',context);
+  assert.equal(el('live-start').disabled,true);
+  assert.equal(el('live-stop').disabled,false);
+  assert.equal(el('auto-restart').disabled,true);
+  assert.match(el('live-run-status').textContent,/冷却/);
+  assert.equal(requests.some(r=>r.url==='/api/live/start'),false);
+});

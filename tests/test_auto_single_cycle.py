@@ -521,3 +521,19 @@ def test_stop_after_proven_prepare_failure_never_retries(cycle):
     b.prepare_open=fail;asyncio.run(c.tick());c.stop()
     assert asyncio.run(c.tick())['state']=='EXPIRED'
     assert not b.sent
+
+
+def test_auto_restart_read_exhaustion_never_sends_before_flat(cycle):
+    from entropy_arb.auto_single_cycle import policy_from_rules
+    c,b,j,t=cycle
+    # Separate explicitly opted-in journal.
+    j.db.execute('DELETE FROM cycle');c.policy=policy_from_rules({'supervision':'ATTENDED_AWAKE','auto_restart':True})
+    from entropy_arb.auto_single_cycle import policy_hash
+    c.policy_hash=policy_hash(c.policy);c.authorize(live_enabled=True)
+    original=b.inspect
+    async def fail():raise ObservationUnavailable('READ_NETWORK_UNAVAILABLE')
+    b.inspect=fail
+    for _ in range(12):t[0]+=31;asyncio.run(c.tick())
+    assert j.load()['stop_reason']=='READ_RETRY_EXHAUSTED' and not b.sent
+    b.inspect=original
+    assert asyncio.run(c.tick())['state']=='EXPIRED'

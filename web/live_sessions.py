@@ -15,6 +15,8 @@ from entropy_arb.ownership import OwnerLock
 from entropy_arb.release_gate import entry_evidence
 from entropy_arb.workbench import SessionConflict
 
+from web.live_runs import LiveRuns
+
 ROOT=Path(__file__).resolve().parents[1]
 
 
@@ -24,7 +26,7 @@ def readonly(path):
     return closing(db)
 
 
-class LiveSessions:
+class LiveSessions(LiveRuns):
     def __init__(self,directory,env_file=None,*,launcher=None,gate=None):
         self.directory=Path(directory).resolve();self.directory.mkdir(parents=True,exist_ok=True)
         self.env_file=Path(env_file).resolve() if env_file else None
@@ -43,8 +45,13 @@ class LiveSessions:
         self.db.execute('CREATE TABLE IF NOT EXISTS draft(id INTEGER PRIMARY KEY CHECK(id=1),version INTEGER NOT NULL,policy TEXT NOT NULL,updated REAL NOT NULL)')
         self.db.execute('CREATE TABLE IF NOT EXISTS draft_commands(key TEXT PRIMARY KEY,payload TEXT NOT NULL,result TEXT NOT NULL)')
 
+        self.init_runs()
+
     def close(self):
         # Workers intentionally survive closing/restarting the dashboard.
+        with self.lock:self.closed=True
+        self.shutdown.set()
+        if self.supervisor:self.supervisor.join(timeout=95)
         self.db.close()
 
     def readiness(self,policy=None,readonly_path=None):
@@ -139,7 +146,7 @@ class LiveSessions:
             rows=list(self.db.execute('SELECT id FROM sessions ORDER BY created DESC'))
             sessions=[self.report(r['id']) for r in rows]
             draft=self.draft()
-            return dict(policy=policy_from_rules({}),draft=draft,readiness=self.readiness(draft['policy']),sessions=sessions,
+            return dict(run=self.run_snapshot(),policy=policy_from_rules({}),draft=draft,readiness=self.readiness(draft['policy']),sessions=sessions,
                 active=next((s for s in sessions if s['state'] not in ('DONE','EXPIRED') or s['worker_running']),None))
 
     def draft(self):
@@ -166,6 +173,7 @@ class LiveSessions:
                     if previous['payload']!=payload:raise SessionConflict('draft key reused with different parameters')
                     result=json.loads(previous['result'])
                 else:
+                    if (self.run_snapshot() or {}).get('active'):raise SessionConflict('running task parameters are frozen')
                     if self.draft()['version']!=version:raise SessionConflict('draft changed in another window; refresh before saving')
                     for row in self.db.execute('SELECT id FROM sessions').fetchall():
                         report=self.report(row['id'])
@@ -209,6 +217,7 @@ class LiveSessions:
                 if type(draft_version) is not int or draft_version<=0 or draft['version']!=draft_version or draft['policy']!=policy:
                     raise SessionConflict('save the current real parameters before starting; draft changed or not saved')
             snapshot=self.snapshot()
+            if (snapshot.get('run') or {}).get('active'):raise SessionConflict('existing run requires stop or completion')
             if snapshot['active']:raise SessionConflict('existing real session requires recovery; no new entry')
             readiness=self.readiness(policy)
             if not readiness.get('can_start_preflight',readiness['ready']):raise SessionConflict('real entry gates closed: '+','.join(readiness['blockers']))
@@ -218,13 +227,26 @@ class LiveSessions:
             sid=uuid.uuid4().hex
             # Receipt precedes launch. A crash here blocks/requires recovery; replay
             # must never create another worker or allocate another session budget.
-            self.db.execute('INSERT INTO sessions(id,key,created,policy,startup_readonly) VALUES(?,?,?,?,?)',
-                (sid,key,time.time(),json.dumps(policy,sort_keys=True),str(proof) if proof else None))
+            self.db.execute('BEGIN IMMEDIATE')
+            try:
+                self.db.execute('INSERT INTO sessions(id,key,created,policy,startup_readonly) VALUES(?,?,?,?,?)',
+                    (sid,key,time.time(),json.dumps(policy,sort_keys=True),str(proof) if proof else None))
+                if policy.get('auto_restart'):
+                    rid=uuid.uuid4().hex
+                    self.db.execute('INSERT INTO runs VALUES(?,?,?,?,?,?,?,?,?,?)',(rid,key,time.time(),json.dumps(policy,sort_keys=True),'RUNNING',sid,0,None,'RUN_AUTHORIZED',time.time()+policy['entry_wait_seconds'] if policy['entry_wait_seconds'] else None))
+                    self.db.execute('INSERT INTO run_members VALUES(?,?,?)',(rid,sid,1))
+                    self._run_update(rid,'RUNNING','RUN_AUTHORIZED')
+                self.db.execute('COMMIT')
+            except BaseException:self.db.execute('ROLLBACK');raise
             self._launch(sid)
             return self.report(sid)
 
     def stop(self,sid):
         with self.lock:
+            run=self._run_for(sid)
+            if run:
+                self._run_update(run['id'],'STOPPED','OPERATOR_STOP')
+                sid=run['current_sid']
             state=self._state(sid);state.mkdir(parents=True,exist_ok=True)
             (state/'STOP').touch()
             return self.report(sid)

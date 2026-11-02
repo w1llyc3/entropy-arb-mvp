@@ -44,3 +44,9 @@ def test_independent_clock_samples_allow_long_io_but_detect_stall():
         t[0]+=1;assert c.observe() is None
     t[0]+=20;assert c.observe()=='scheduler gap or resume'
     t[0]-=5;assert c.observe()=='clock discontinuity'
+
+
+@pytest.mark.parametrize('status,category,expected',[(None,'ClientPayloadError','READ_NETWORK_UNAVAILABLE'),(429,'HTTP','READ_RATE_LIMITED'),(403,'HTTP','READ_AUTH_DENIED'),(None,'JSONDecodeError','READ_RESPONSE_INVALID'),(None,'secret-token','READ_UNCLASSIFIED')])
+def test_read_error_safe_classification(status,category,expected):
+    from entropy_arb.live_transport import ExchangeReadError,read_error_code
+    assert read_error_code(ExchangeReadError('/private?secret',status,category))==expected

@@ -50,6 +50,7 @@ def create_app(*, state_dir=None, data_root=None, public_accounts=None, paper_fe
             app.state.paper=PaperSession(store)
             live=live_factory(state_dir/'real-execution',live_env_file)
             app.state.live=live
+            live.start_supervisor()
             store.recover()
             http = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=7), trust_env=True)
             async def expire_sessions():
@@ -57,6 +58,8 @@ def create_app(*, state_dir=None, data_root=None, public_accounts=None, paper_fe
                 while True:
                     try:
                         interrupted=continuity.observe()  # Idle time is not a scheduler stall.
+                        live.check_run_clock()
+                        if interrupted:live.interrupt_runs()
                         store.expire()
                         current=store.snapshot()["active"]
                         if current:
@@ -210,6 +213,11 @@ def create_app(*, state_dir=None, data_root=None, public_accounts=None, paper_fe
         except SessionConflict as exc:raise HTTPException(409,str(exc)) from None
         except Exception:raise HTTPException(409,'real recovery command blocked; state retained') from None
 
+    @app.get('/api/live-run/{rid}/report')
+    def live_run_report(rid: str):
+        try:return app.state.live.run_report(rid)
+        except KeyError:raise HTTPException(404,'unknown run') from None
+
     @app.get('/api/live/{sid}/report')
     def live_report(sid: str):
         try:return app.state.live.report(sid)
@@ -224,7 +232,7 @@ def create_app(*, state_dir=None, data_root=None, public_accounts=None, paper_fe
 
     def command(action, body, sid=None):
         try:
-            if action=='create' and app.state.live.snapshot()['active']:
+            if action=='create' and (app.state.live.snapshot()['active'] or (app.state.live.run_snapshot() or {}).get('active')):
                 raise SessionConflict('real execution session active; do not mix PAPER controls')
             app.state.store.expire()
             if sid:

@@ -297,3 +297,32 @@ An independent asyncio clock sampler runs during awaited reads. Long asynchronou
 I/O alone is not a scheduler interruption. Event-loop stalls, suspend gaps and
 clock jumps still disable entry and invalidate quotes. A pre-command clock guard
 also blocks prepare/send before the runner handles an interruption.
+
+## Opt-in unsent-session restart task (2026-11-03)
+
+The checkbox defaults off and is only valid in ATTENDED_AWAKE scope. Authorization
+creates a durable run and its first child session in one SQLite transaction.
+The run owns the frozen policy and the one-entry total budget. Each new child is
+permitted only when every prior child has an empty operations/legs/commands/fills
+ledger and an exchange-confirmed zero-position/no-open-orders terminal snapshot.
+Missing, corrupt, unknown or mismatched evidence blocks reopening.
+
+Twelve consecutive classified transient read failures stop new entry in the child;
+it continues querying until flat is confirmed. Only READ_RETRY_EXHAUSTED qualifies
+for automatic replacement, with 30/60/120/240/300 second cooldowns and five total
+attempts. Shorter interruptions retry in the existing child. Any completed cycle,
+fill, prepared/sent/unknown order, loss, manual stop, clock interruption or
+unclassified/auth/schema error requires stopping or operator review. Failed restart
+preflight stops for review; it does not guess that a failure is merely networking.
+
+Each restart refreshes read-only accounts and rechecks current deployment/source
+and account gates before launch. Receipt precedes spawn. Stop remains available
+during preflight and invalidates its launch claim. Dashboard process restart
+invalidates run authorization, even if its child continues running. A finite
+operator-selected deadline applies to the whole run and never resets per child.
+The default unlimited duration remains unchanged. GET endpoints never advance a run.
+
+The report includes all child ledgers/events, counts, and the last owned round's
+pre-funding PnL estimate, not a final financial settlement. Before a next round,
+all previous rounds must have zero orders and fills, so budgets cannot be reset
+by re-opening. This feature does not enable unattended or post-trade repeat entry.

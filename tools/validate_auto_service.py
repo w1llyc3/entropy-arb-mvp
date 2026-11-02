@@ -40,7 +40,7 @@ def retained_hashes(directory):
     return result
 
 
-def scenario(directory,direction,fault,*,hold_seconds=0,heartbeat=None,observe_seconds=0,attended=False,unlimited=False):
+def scenario(directory,direction,fault,*,hold_seconds=0,heartbeat=None,observe_seconds=0,attended=False,unlimited=False,auto_restart=False):
     from fastapi.testclient import TestClient
     from web.workbench import create_app
     from web.live_sessions import LiveSessions
@@ -61,6 +61,7 @@ def scenario(directory,direction,fault,*,hold_seconds=0,heartbeat=None,observe_s
         duration_explicit=True,duration_minutes=min(1440,max(60,int(hold_seconds/60)+1)) if hold_seconds else 1440 if observe_seconds else 60,fee_entropy_bps=.9,fee_lighter_bps=0,slippage_bps=1,funding_buffer_bps=1,max_loss_usd=.25)
     if attended:rules['supervision']='ATTENDED_AWAKE'
     if unlimited:rules['duration_minutes']=0
+    if auto_restart:rules['auto_restart']=True
     sid=None
     try:
         with TestClient(create_app(state_dir=directory/'ui',data_root=directory/'no-market-data',live_factory=factory)) as client:
@@ -152,7 +153,7 @@ def scenario(directory,direction,fault,*,hold_seconds=0,heartbeat=None,observe_s
             if orders:assert bool(next(o for o in orders if o['venue']=='entropy' and not o['reduce_only'])['buy'])==expected
             assert client.post('/api/live/start',json=body).json()['id']==sid
             assert len(children)==(2 if fault in ('crash','crash_before_submit') else 1)
-        return dict(direction=direction,fault=fault,passed=True,session=sid,supervision=rules.get('supervision','STANDARD'),unlimited=unlimited,
+        return dict(direction=direction,fault=fault,passed=True,session=sid,supervision=rules.get('supervision','STANDARD'),unlimited=unlimited,auto_restart=auto_restart,
             child_processes=len(children),opening_submissions=expected_count,reduction_submissions=expected_count,
             positions_flat=True,network_attempts=0,continuous_hold_sec=held,
             worker_lifetime_sec=final['cycle']['ended']-final['cycle']['started'],
@@ -206,14 +207,14 @@ def main():
     write(running=True,passed=False,qualifies_as_24h_soak=False)
     error=None
     faults=('none','lost_ack','partial','crash','crash_before_submit','unknown','stale','stop','clock','read_retry')
-    matrix=[(d,f,False,False) for f in faults for d in ('SELL_ENTROPY','BUY_ENTROPY')]+[('SELL_ENTROPY',f,True,u) for u in (False,True) for f in faults]
+    matrix=[(d,f,False,False,False) for f in faults for d in ('SELL_ENTROPY','BUY_ENTROPY')]+[('SELL_ENTROPY',f,True,u,False) for u in (False,True) for f in faults]+[('SELL_ENTROPY',f,True,True,True) for f in faults]
     continuous=None
     try:
         index=0
         while not args.observe_windows and (index<len(matrix) or (args.seconds<SOAK_MIN_SECONDS and time.monotonic()-started<args.seconds)):
             if candidate_digest(ROOT)!=digest:raise AssertionError('source changed during validation')
-            d,f,attended,unlimited=matrix[index%len(matrix)]
-            results.append(scenario(state/f'case-{index:05d}',d,f,attended=attended,unlimited=unlimited));index+=1
+            d,f,attended,unlimited,auto_restart=matrix[index%len(matrix)]
+            results.append(scenario(state/f'case-{index:05d}',d,f,attended=attended,unlimited=unlimited,auto_restart=auto_restart));index+=1
             write(running=True,passed=False,qualifies_as_24h_soak=False)
             if index>=len(matrix):time.sleep(max(0,min(args.cycle_sec,args.seconds-(time.monotonic()-started))))
         if args.observe_windows or args.seconds>=SOAK_MIN_SECONDS:

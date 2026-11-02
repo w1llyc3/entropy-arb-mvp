@@ -132,3 +132,16 @@ async def make_read_signer(values):
             api_private_keys={int(values['LIGHTER_API_KEY_INDEX']):values['LIGHTER_API_PRIVATE_KEY']},chain_id=304)
     except Exception:
         raise RuntimeError('read authentication configuration invalid') from None
+
+
+# Exception class names only; never persist URL/query/body/credentials.
+READ_TRANSIENT_CATEGORIES=frozenset(('TimeoutError','ServerTimeoutError','ConnectionTimeoutError','SocketTimeoutError',
+    'ClientConnectorError','ClientConnectionResetError','ServerDisconnectedError','ClientOSError','ClientPayloadError'))
+
+def read_error_code(exc):
+    if exc.status==429:return 'READ_RATE_LIMITED'
+    if exc.status in (408,500,502,503,504) or (exc.status is None and exc.category in READ_TRANSIENT_CATEGORIES):return 'READ_NETWORK_UNAVAILABLE'
+    if exc.status in (401,403):return 'READ_AUTH_DENIED'
+    if exc.category in ('JSONDecodeError','ContentTypeError','UnicodeDecodeError'):return 'READ_RESPONSE_INVALID'
+    if type(exc.status) is int:return 'READ_HTTP_'+str(exc.status)
+    return 'READ_UNCLASSIFIED'
