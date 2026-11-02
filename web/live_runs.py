@@ -3,6 +3,7 @@ import json
 import threading
 import time
 import uuid
+from pathlib import Path
 from contextlib import closing
 import sqlite3
 
@@ -65,6 +66,16 @@ class LiveRuns:
             if any(Decimal(o['positions'][v])!=0 for v in ('entropy','lighter')):return False
         except Exception:return False
         return empty_entry_ledger(self._state(sid))
+
+    def _same_run_evidence(self,rid,proof):
+        if self.gate:return True  # isolated synthetic gate only
+        try:
+            first=self.db.execute('SELECT sid FROM run_members WHERE run_id=? ORDER BY ordinal LIMIT 1',(rid,)).fetchone()[0]
+            original=json.loads(Path(self._row(first)['startup_readonly']).read_text(encoding='utf-8'))
+            current=json.loads(Path(proof).read_text(encoding='utf-8'))
+            return all(isinstance(original.get(k),str) and len(original[k])==64 and original[k]==current.get(k)
+                for k in ('account_domain','candidate_sha256'))
+        except Exception:return False
 
     def _all_empty(self,rid):
         members=[r[0] for r in self.db.execute('SELECT sid FROM run_members WHERE run_id=?',(rid,))]
@@ -131,6 +142,7 @@ class LiveRuns:
             if row['deadline'] is not None and time.time()>=row['deadline']:
                 self._run_update(rid,'STOPPED','RUN_DEADLINE_REACHED');return
             if not self._all_empty(rid):self._run_update(rid,'ATTENTION','RESTART_NOT_PROVEN_SAFE');return
+            if not self._same_run_evidence(rid,proof):self._run_update(rid,'ATTENTION','RUN_IDENTITY_CHANGED');return
             # Re-evaluate deployment/source/account evidence at the final launch boundary.
             if not self.readiness(policy,readonly_path=proof)['ready']:
                 self._run_update(rid,'ATTENTION','RESTART_FINAL_GATE_FAILED');return

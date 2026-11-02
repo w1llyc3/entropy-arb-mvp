@@ -144,3 +144,20 @@ def test_clock_gap_before_launch_cancels_claim(tmp_path):
         s._refresh_readonly=read;s.advance_run(131)
         assert len(launched)==1 and s.run_snapshot()['reason']=='CLOCK_OR_SCHEDULER_INTERRUPTION'
     finally:s.close()
+
+
+@pytest.mark.parametrize('change',[None,'account_domain','candidate_sha256','missing'])
+def test_restart_identity_bound_to_initial_authorization(tmp_path,change):
+    s,launched=manager(tmp_path)
+    try:
+        sid=authorize(s);rid=s.run_snapshot()['id']
+        original={'account_domain':'a'*64,'candidate_sha256':'b'*64}
+        first=tmp_path/'first.json';first.write_text(json.dumps(original))
+        second=tmp_path/'second.json';current=dict(original)
+        if change=='missing':current.pop('account_domain')
+        elif change:current[change]='c'*64
+        second.write_text(json.dumps(current))
+        s.db.execute('UPDATE sessions SET startup_readonly=? WHERE id=?',(str(first),sid))
+        s.gate=None
+        assert s._same_run_evidence(rid,second) is (change is None)
+    finally:s.close()

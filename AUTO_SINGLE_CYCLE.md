@@ -326,3 +326,6 @@ The report includes all child ledgers/events, counts, and the last owned round's
 pre-funding PnL estimate, not a final financial settlement. Before a next round,
 all previous rounds must have zero orders and fills, so budgets cannot be reset
 by re-opening. This feature does not enable unattended or post-trade repeat entry.
+
+Restart evidence must match the first authorized round's account-domain and source
+fingerprints. Changed or missing identity evidence requires new operator review.
