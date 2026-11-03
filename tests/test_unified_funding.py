@@ -170,3 +170,69 @@ def test_bulk_filter_skips_only_proven_non_usdc_dex_reads():
     for name in ('','io'):
         assert any(p['type']=='clearinghouseState' and p.get('dex')==name for p in r.calls)
         assert any(p['type']=='openOrders' and p.get('dex')==name for p in r.calls)
+
+
+@pytest.mark.parametrize('field,value',[
+    ('assetToStreamingOiCap',[['other:TEST','120000.0']]),
+    ('assetToFundingMultiplier',[['other:TEST','1.5']]),
+    ('assetToFundingInterestRate',[['other:TEST','0.0001']]),
+    ('assetToFundingClamp',[['other:TEST','0.05']]),
+    ('fullName','Updated display name'),
+])
+def test_catalog_non_collateral_updates_do_not_invalidate_shared_reserves(field,value):
+    r=Rest();original=r.info;reads=0
+    r.orders['other']=[dict(sz='0.1',limitPx='100')]
+    async def info(p):
+        nonlocal reads
+        result=copy.deepcopy(await original(p))
+        if p['type']=='perpDexs':
+            reads+=1
+            if reads==2:result[2][field]=value
+        return result
+    r.info=info
+    assert read(r)==D('99.810698')-10
+
+
+@pytest.mark.parametrize('change',['token','mode','renamed','reordered','removed'])
+def test_actual_funding_domain_changes_have_specific_safe_codes(change):
+    from entropy_arb.auto_live import command_error_code
+    r=Rest();original=r.info;counts={}
+    async def info(p):
+        kind=p['type'];counts[kind]=counts.get(kind,0)+1
+        result=copy.deepcopy(await original(p))
+        if counts[kind]==2:
+            if kind=='userAbstraction' and change=='mode':return 'disabled'
+            if kind=='allPerpMetas' and change=='token':result[2]['collateralToken']=1
+            if kind=='perpDexs':
+                if change=='renamed':result[2]['name']='new'
+                if change=='reordered':result[1:]=reversed(result[1:])
+                if change=='removed':result.pop()
+        return result
+    r.info=info
+    expected={'token':'UNIFIED_COLLATERAL_TOKEN_CHANGED','mode':'UNIFIED_ACCOUNT_MODE_CHANGED'}.get(change,'UNIFIED_DEX_CATALOG_CHANGED')
+    with pytest.raises(RecoveryRequired) as e:read(r)
+    assert command_error_code(e.value)==expected
+
+
+@pytest.mark.parametrize('name',[None,'',[],42,'io'])
+def test_invalid_or_duplicate_dex_name_cannot_credit_funds(name):
+    r=Rest();r.catalog[2]['name']=name
+    with pytest.raises(RecoveryRequired):read(r)
+
+
+@pytest.mark.parametrize('damage',['skipped-becomes-usdc','missing','swapped','negative-token','invalid-token'])
+def test_second_metadata_read_cannot_hide_new_shared_usage(damage):
+    r=Rest();r.tokens['other']=1;original=r.info;reads=0
+    async def info(p):
+        nonlocal reads
+        result=copy.deepcopy(await original(p))
+        if p['type']=='allPerpMetas':
+            reads+=1
+            if reads==2:
+                if damage=='missing':return result[:-1]
+                if damage=='swapped':return [result[0],result[2],result[1]]
+                result[2]['collateralToken']={'skipped-becomes-usdc':0,'negative-token':-1,'invalid-token':'NaN'}[damage]
+        return result
+    r.info=info
+    with pytest.raises(RecoveryRequired):read(r)
+    assert not any(p.get('dex')=='other' for p in r.calls)

@@ -50,3 +50,18 @@ def test_independent_clock_samples_allow_long_io_but_detect_stall():
 def test_read_error_safe_classification(status,category,expected):
     from entropy_arb.live_transport import ExchangeReadError,read_error_code
     assert read_error_code(ExchangeReadError('/private?secret',status,category))==expected
+
+
+@pytest.mark.parametrize('reason,code',[
+    ('account mode changed','UNIFIED_ACCOUNT_MODE_CHANGED'),
+    ('dex catalog changed','UNIFIED_DEX_CATALOG_CHANGED'),
+    ('collateral token changed','UNIFIED_COLLATERAL_TOKEN_CHANGED'),
+])
+def test_funding_identity_change_never_becomes_safe_preentry_retry(tmp_path,reason,code):
+    b=RealBackend(tmp_path/'unused',tmp_path,None,SimpleNamespace(accounts={}))
+    async def fail(view):
+        try:raise ValueError(reason)
+        except ValueError:raise RecoveryRequired('unified collateral coverage incomplete; no guessed funds') from None
+    b._prepare_open=fail
+    with pytest.raises(EntryPreparationError) as e:asyncio.run(b.prepare_open({}))
+    assert command_error_code(e.value)=='PREENTRY_READONLY_'+code

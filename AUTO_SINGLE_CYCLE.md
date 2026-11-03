@@ -329,3 +329,20 @@ by re-opening. This feature does not enable unattended or post-trade repeat entr
 
 Restart evidence must match the first authorized round's account-domain and source
 fingerprints. Changed or missing identity evidence requires new operator review.
+
+### Unified collateral identity validation (2026-11-03)
+
+The funding admission check compares account mode, ordered DEX names/indices,
+and collateral-token mappings before and after reading shared margin usage.
+It no longer compares the complete `perpDexs` objects: streaming OI caps,
+funding configuration and display metadata do not identify the collateral domain.
+Both metadata snapshots must cover and correctly identify every DEX; a previously
+skipped non-USDC DEX becoming USDC still blocks entry. Shared margin, unrealized
+losses, outstanding orders, and observation freshness checks remain enforced.
+
+Mode, DEX identity/order, and collateral-token changes now produce separate
+sanitized error codes. These actual identity changes remain non-retryable;
+unknown or incomplete evidence is never credited as funds. Historical generic
+`domain changed` events cannot identify the changed field because old code did
+not retain that distinction. A synthetic regression reproduces the old false
+positive; sampled public catalogs did not capture the original incident.

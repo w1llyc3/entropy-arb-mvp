@@ -43,6 +43,38 @@ async def markets(rest):
                     integer(b['supported_price_decimals']),decimal(b['min_base_amount']),decimal(b['min_quote_amount'])))
 
 
+def collateral_dex_names(catalog):
+    """Ordered DEX identities; streaming OI/funding/display fields are not identity."""
+    if not isinstance(catalog,list) or not catalog or catalog[0] is not None:
+        raise ValueError('catalog')
+    names=['']
+    for entry in catalog[1:]:
+        if not isinstance(entry,dict):raise ValueError('catalog')
+        name=entry.get('name')
+        if not isinstance(name,str) or not name or name.strip()!=name or ':' in name:
+            raise ValueError('catalog')
+        names.append(name)
+    if 'io' not in names or len(set(names))!=len(names):raise ValueError('catalog')
+    return tuple(names)
+
+
+def collateral_dex_tokens(names,metas):
+    # allPerpMetas follows perpDexs order. Validate namespace before associating
+    # a collateral token with a DEX; never silently omit a shared-margin venue.
+    if not isinstance(metas,list) or len(metas)!=len(names):raise ValueError('metadata coverage')
+    tokens={}
+    for name,meta in zip(names,metas):
+        if not isinstance(meta,dict) or not isinstance(meta.get('universe'),list):raise ValueError('universe')
+        for asset in meta['universe']:
+            if not isinstance(asset,dict):raise ValueError('metadata identity')
+            coin=asset.get('name')
+            if not isinstance(coin,str) or not coin or (name and not coin.startswith(name+':')) or (not name and ':' in coin):
+                raise ValueError('metadata identity')
+        tokens[name]=integer(meta['collateralToken'])
+        if tokens[name]<0:raise ValueError('collateral token')
+    return tokens
+
+
 async def entropy_available(rest,user,io_state=None):
     """Conservative entry headroom, not exchange withdrawable or account equity.
 
@@ -67,21 +99,8 @@ async def entropy_available(rest,user,io_state=None):
         if number<0: raise RecoveryRequired('negative collateral component')
         return number
     try:
-        if not isinstance(catalog,list) or not catalog or catalog[0] is not None:
-            raise ValueError('catalog')
-        names=['']+[entry['name'] for entry in catalog[1:]]
-        if 'io' not in names or len(set(names))!=len(names): raise ValueError('catalog')
-        # Official allPerpMetas uses perpDexs order. Bind every nonempty
-        # universe to its DEX name before using its collateral token.
-        if not isinstance(metas,list) or len(metas)!=len(names): raise ValueError('metadata coverage')
-        tokens={}
-        for name,meta in zip(names,metas):
-            if not isinstance(meta['universe'],list): raise ValueError('universe')
-            for asset in meta['universe']:
-                coin=asset['name']
-                if (name and not coin.startswith(name+':')) or (not name and ':' in coin):
-                    raise ValueError('metadata identity')
-            tokens[name]=integer(meta['collateralToken'])
+        names=collateral_dex_names(catalog)
+        tokens=collateral_dex_tokens(names,metas)
         if tokens['io']!=0: raise ValueError('io collateral changed')
         balances=[b for b in spot['balances'] if integer(b['token'])==0]
         if len(balances)!=1 or balances[0]['coin']!='USDC': raise ValueError('USDC identity')
@@ -108,9 +127,12 @@ async def entropy_available(rest,user,io_state=None):
                 reserve+=nonnegative(order['sz'])*nonnegative(order['limitPx'])
             return reserve+losses
         reserves=await asyncio.gather(*(dex_state(name) for name in names if tokens[name]==0))
-        after_mode,after_catalog=await asyncio.gather(rest.info(dict(type='userAbstraction',user=user)),
-                                                      rest.info(dict(type='perpDexs')))
-        if after_mode!=mode or after_catalog!=catalog: raise ValueError('domain changed')
+        after_mode,after_catalog,after_metas=await asyncio.gather(
+            rest.info(dict(type='userAbstraction',user=user)),
+            rest.info(dict(type='perpDexs')),rest.info(dict(type='allPerpMetas')))
+        if after_mode!=mode:raise ValueError('account mode changed')
+        if collateral_dex_names(after_catalog)!=names:raise ValueError('dex catalog changed')
+        if collateral_dex_tokens(names,after_metas)!=tokens:raise ValueError('collateral token changed')
         return max(total-hold-sum(reserves,D(0)),D(0))
     except (KeyError,TypeError,ValueError,ArithmeticError,EvidenceConflict):
         raise RecoveryRequired('unified collateral coverage incomplete; no guessed funds') from None

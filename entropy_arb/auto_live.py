@@ -74,7 +74,10 @@ def command_error_code(exc):
     if isinstance(exc,EntryPreparationError):return exc.code
     if isinstance(exc,ExchangeReadError):return read_error_code(exc)
     if type(exc) is RecoveryRequired and str(exc)=='unified collateral coverage incomplete; no guessed funds' and type(exc.__context__) is ValueError:
-        detail={'domain changed':'UNIFIED_COLLATERAL_DOMAIN_CHANGED','stale':'UNIFIED_COLLATERAL_STALE'}
+        detail={'domain changed':'UNIFIED_COLLATERAL_DOMAIN_CHANGED','stale':'UNIFIED_COLLATERAL_STALE',
+                'account mode changed':'UNIFIED_ACCOUNT_MODE_CHANGED',
+                'dex catalog changed':'UNIFIED_DEX_CATALOG_CHANGED',
+                'collateral token changed':'UNIFIED_COLLATERAL_TOKEN_CHANGED'}
         if str(exc.__context__) in detail:return detail[str(exc.__context__)]
     if type(exc) is RecoveryRequired and str(exc) in known:return known[str(exc)]
     return 'COMMAND_ERROR_'+type(exc).__name__
