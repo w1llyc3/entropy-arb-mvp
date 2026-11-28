@@ -791,7 +791,9 @@ def evaluate_auto_gates(*, intent: str, pre_fee_edge_bps: Optional[float],
     The round-trip check uses open+close fees (default 1.8 bps). An open
     is judged on the live pre-fee edge. A close is judged on the recorded
     entry edge, because the revert itself is inside the band and no longer
-    shows an open signal. Outside RTH this never returns ok.
+    shows an open signal. ``rth`` is recorded and is not a gate: an auto
+    open or auto close may pass outside US RTH. A person clicking confirm
+    outside RTH still takes the force-confirm step in the session.
     """
     fee = round_trip_fee_bps(measured_fee_bps)
     basis = entry_pre_fee_bps if intent == "close" else pre_fee_edge_bps
@@ -801,6 +803,7 @@ def evaluate_auto_gates(*, intent: str, pre_fee_edge_bps: Optional[float],
         "reason": None,
         "round_trip_fee_bps": fee,
         "round_trip_net_bps": None if net is None else round(float(net), 4),
+        "rth": bool(rth),
     }
 
     def fail(reason: str) -> dict:
@@ -809,8 +812,6 @@ def evaluate_auto_gates(*, intent: str, pre_fee_edge_bps: Optional[float],
 
     if halted:
         return fail("HALT")
-    if not rth:
-        return fail("非 RTH：自动确认不会强制发单")
     if not fresh:
         return fail("books not fresh")
     if net is None:

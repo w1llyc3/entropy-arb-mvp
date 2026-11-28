@@ -149,5 +149,112 @@ def test_bat_delegates_to_the_single_instance_helper():
     text = open(BAT, encoding="utf-8").read()
     assert "python -m web.watchdog" in text
     assert "8765" in text
+    assert "8768" not in text
+    assert "watch8768" not in text
     assert "python -m web\n" not in text.replace("python -m web.watchdog", "")
     assert "goto" not in text.lower()
+
+
+BAT8768 = os.path.join(ROOT, "tools", "run_web_8768.bat")
+
+
+def test_8768_bat_only_launches_that_port():
+    text = open(BAT8768, encoding="utf-8").read()
+    assert "python -m web.watch8768" in text
+    assert "python -m web.watchdog" not in text
+    assert "shell:startup" in text
+    code = [
+        line for line in text.splitlines()
+        if line.strip() and not line.lstrip().lower().startswith("rem")
+    ]
+    body = "\n".join(code)
+    for port in ("8765", "8766", "8767", "8770"):
+        assert port not in body
+    assert "taskkill" not in body.lower()
+    assert "--port" not in body
+
+
+def test_8768_spawn_argv_is_only_that_port():
+    from web.watch8768 import LOCK_NAME, PORT, main, spawn_argv
+
+    assert PORT == 8768
+    assert LOCK_NAME == "watchdog-8768.lock"
+    argv = spawn_argv(python="python")
+    assert argv == ["python", "-m", "web", "--port", "8768"]
+    for port in ("8765", "8766", "8767", "8770"):
+        assert port not in argv
+    assert main(["--port", "8765"]) == 2
+
+
+def test_8768_does_not_spawn_when_healthy_and_ignores_8765_lock(tmp_path):
+    from web.watch8768 import run_loop
+
+    lock = WatchdogLock(tmp_path / ".web" / "watchdog.lock")
+    assert lock.acquire() is True
+    spawned = []
+
+    def spawn():
+        spawned.append(1)
+        raise AssertionError("spawned while 8768 was healthy")
+
+    def stop(_interval):
+        raise KeyboardInterrupt
+
+    try:
+        code = run_loop(
+            root=tmp_path, spawn=spawn, healthy=lambda: True, sleep=stop)
+        assert code == 0
+        assert spawned == []
+        # The 8765 lock is still held. 8768 took and released its own file.
+        assert WatchdogLock(tmp_path / ".web" / "watchdog.lock").acquire() is False
+        own = WatchdogLock(tmp_path / ".web" / "watchdog-8768.lock")
+        assert own.acquire() is True
+        own.release()
+    finally:
+        lock.release()
+
+
+def test_8768_spawns_when_down_even_if_8765_lock_is_held(tmp_path):
+    from web.watch8768 import LOCK_NAME, run_loop
+
+    held = WatchdogLock(tmp_path / ".web" / "watchdog.lock")
+    assert held.acquire() is True
+    spawned = []
+
+    class Child:
+        def poll(self):
+            return None
+
+    def spawn():
+        spawned.append(1)
+        return Child()
+
+    def stop(_interval):
+        raise KeyboardInterrupt
+
+    try:
+        code = run_loop(
+            root=tmp_path, spawn=spawn, healthy=lambda: False, sleep=stop)
+    finally:
+        held.release()
+    assert code == 0
+    assert spawned == [1]
+    assert (tmp_path / ".web" / LOCK_NAME).is_file()
+    # Released on the way out, so a second copy can take it.
+    assert WatchdogLock(tmp_path / ".web" / LOCK_NAME).acquire() is True
+
+
+def test_8768_second_copy_does_not_spawn(tmp_path):
+    from web.watch8768 import LOCK_NAME, run_loop
+
+    lock = WatchdogLock(tmp_path / ".web" / LOCK_NAME)
+    assert lock.acquire() is True
+    try:
+        code = run_loop(
+            root=tmp_path,
+            spawn=lambda: (_ for _ in ()).throw(AssertionError("spawned")),
+            healthy=lambda: False,
+        )
+    finally:
+        lock.release()
+    assert code == 0

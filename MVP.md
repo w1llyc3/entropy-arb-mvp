@@ -148,6 +148,11 @@ python3 -m web
 ```
 
 Open <http://127.0.0.1:8765>. Optional: `python3 -m web --port 8765`.
+On Windows, `tools/run_web_8768.bat` can keep a second copy on
+<http://127.0.0.1:8768> only. It does not touch 8765, 8766, 8767, or 8770.
+To start that bat at logon later, put a shortcut in `shell:startup`, or
+schedule it "At log on" with "Start in" set to the repo root. No secrets
+in the script.
 
 The CLI live command is unchanged and is separate from the panel. It still
 sends real orders once feeds are fresh:
@@ -255,11 +260,12 @@ does not auto-fire.
   while that net is not zero. The probe does not send an unconfirmed hedge.
 - **Fee check.** The first fill that reports an Entropy fee is shown
   against 0.9 bps. A mismatch stops further confirms.
-- **Outside RTH.** Confirm is not hard-disabled. It takes the two-click
-  **强制确认** path and logs `force_confirm_outside_rth=true`. **启动**
-  defaults to 24-hour (`rth_only` off) unless the saved task sets it on.
-  The task midline changes only when the form is edited. NYSE holidays
-  are not on the calendar.
+- **Outside RTH.** A human confirm is not hard-disabled. That click takes
+  the two-click **强制确认** path and logs `force_confirm_outside_rth=true`.
+  Auto-confirm does not take that click. **启动** defaults to 24-hour
+  (`rth_only` off) unless the saved task sets it on. The task midline
+  changes only when the form is edited. NYSE holidays are not on the
+  calendar.
 - **对账** is a log line in `.web/reconcile.json`. It does not flatten
   on-chain positions.
 - **self_t2 display accrual is 0.54 bps** (`0.9 × 0.50 × 1.20`), gross, not
@@ -286,8 +292,11 @@ does not auto-fire.
   are venue results.
 - **Round-trip gate.** Auto open and auto close both require expected edge
   after fees to cover Entropy open+close (default **1.8 bps**, or twice a
-  measured fee). Do not use the one-way 0.9. Outside RTH, auto-confirm
-  does not click **强制确认**.
+  measured fee). Do not use the one-way 0.9. **Auto-confirm can fire 24h**
+  (including outside US RTH) and still **defaults off**. It does not need
+  a second human **强制确认**. A person clicking confirm outside RTH still
+  sees that step. The task midline stays nailed. Close-on-revert can miss
+  if premium never re-enters that nailed band; that is not a new gate.
 - **Margin sizing.** Optional. Free margin × leverage × safety (0.80),
   clipped by the $10 hard max. Missing margin or leverage refuses. Entropy
   available is spot USDC. 10× isolated: about $11 notional locks about

@@ -512,7 +512,7 @@
       </div>
       <p class="hint" id="contrast-line">Contrast (not Gate ids): SELL entropy net p50 — · BUY entropy net p50 —</p>
       <pre id="analyze-out" hidden></pre>
-      <p class="hint">确认入队不会向交易所发单。自动确认默认关闭；打开后门槛是往返约 1.8 bps，不是单边 0.9，且非 RTH 不会自动强制发单。对账只记请求。RTH 为美东周一至周五 09:30–16:00，不含假日。CLI 实盘仍是 <span class="mono">python main.py --symbol SNDK --hedge lighter</span>。</p>
+      <p class="hint">确认入队不会向交易所发单。自动确认默认关闭；打开后门槛是往返约 1.8 bps，不是单边 0.9，开仓和回归平仓任何钟点都可自动发。人工点击在非 RTH 仍要再点「强制确认」。对账只记请求。RTH 为美东周一至周五 09:30–16:00，不含假日。CLI 实盘仍是 <span class="mono">python main.py --symbol SNDK --hedge lighter</span>。</p>
     </div>
   </section>
 </main>
@@ -594,7 +594,7 @@
         <label><input id="f-auto" type="checkbox"> 自动确认（默认关）</label>
         <label><input id="f-rth" type="checkbox"> 仅美国 RTH 直接武装；非 RTH 需强制启动（America/New_York 09:30–16:00，周一至周五）</label>
       </div>
-      <p class="hint">自动确认按往返费率：Entropy 开仓 + 平仓约 1.8 bps，不是单边 0.9。非 RTH 不会自动走强制确认。名义不超过自动上限（默认等于单笔硬顶）。日名义 / 日次数留空表示不设上限。</p>
+      <p class="hint">自动确认按往返费率：Entropy 开仓 + 平仓约 1.8 bps，不是单边 0.9。默认关闭。打开后，开仓和回归平仓在任何钟点都会自动发，不必再点「强制确认」。人工点击非 RTH 确认单仍要第二次「强制确认」。名义不超过自动上限（默认等于单笔硬顶）。日名义 / 日次数留空表示不设上限。任务中枢保持不动；溢价若不回到该带宽，回归平仓不会出现。</p>
       <div class="grid">
         <div>
           <label for="f-auto-max">自动确认名义上限 (USD)</label>
@@ -667,7 +667,7 @@
     </div>
     <div class="warn-line" id="c-auto" hidden></div>
     <p class="hint" id="c-block" hidden></p>
-    <p class="hint" id="c-foot">确认会通过实盘引擎同时发送两腿。平仓为两边只减仓。非 RTH 必须再点一次「强制确认」，自动确认不会代点。取消则不下单。中枢不会随时段自动改变。平仓规则：溢价回到带宽内（含边界）并持续 3 秒，不是碰到中枢才平。</p>
+    <p class="hint" id="c-foot">确认会通过实盘引擎同时发送两腿。平仓为两边只减仓。人工点击在非 RTH 必须再点一次「强制确认」。自动确认打开且门槛通过时，开仓和回归平仓任何钟点都会发。取消则不下单。中枢不会随时段自动改变。平仓规则：溢价回到带宽内（含边界）并持续 3 秒，不是碰到中枢才平。溢价一直停在带宽外时，回归平仓不会出现。</p>
     <div class="foot">
       <button class="ghost" type="button" id="c-cancel">取消</button>
       <button class="primary" type="button" id="c-ok">确认</button>
