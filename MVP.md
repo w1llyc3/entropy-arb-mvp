@@ -172,7 +172,7 @@ when the session changes.
    Lighter, midline **-1.7**, upper/lower **1.0 / 1.0**, order **$10**,
    position cap **$10** per side, fees **0.9 / 0** (read-only), referral
    **self_t2** accrual **≈ 0.54 bps** labeled **未到账**, manual confirm
-   **on**, US RTH window **on** (recommended). Mode defaults to **只记录**.
+   **on**, US RTH window **off**. Mode defaults to **只记录**.
    Creating the task does not arm live and does not send an order.
 3. If midline is moved off -1.7, or manual confirm is turned off, the form
    shows **会偏离 Decision Card**. Confirm-off refuses to arm 探针实盘 and
@@ -184,9 +184,10 @@ when the session changes.
 python3 main.py --record-only --no-dashboard --symbol SNDK --hedge lighter --config .web/probe.yaml
 ```
 
-   With the RTH toggle on (the default), **启动** of 探针实盘 is refused
-   outside US RTH (America/New_York, Monday–Friday 09:30 inclusive to
-   16:00 exclusive). **只记录** does not need credentials.
+   The RTH toggle defaults off, so **启动** of 探针实盘 arms outside US
+   RTH. With the toggle on, that start is refused outside US RTH
+   (America/New_York, Monday–Friday 09:30 inclusive to 16:00 exclusive)
+   until a second **强制启动**. **只记录** does not need credentials.
 5. Task-card statuses are **记录中 / 暖机 / LIVE / 暂停 / HALT / 已停止**.
    **暂停** freezes the recorder and refuses confirm. **停止** ends it.
    **对账** writes a local request and does not call a venue. **HALT** is
@@ -255,9 +256,10 @@ does not auto-fire.
 - **Fee check.** The first fill that reports an Entropy fee is shown
   against 0.9 bps. A mismatch stops further confirms.
 - **Outside RTH.** Confirm is not hard-disabled. It takes the two-click
-  **强制确认** path and logs `force_confirm_outside_rth=true`. The default
-  is still “仅美国 RTH” for **启动**. The task midline changes only when
-  the form is edited. NYSE holidays are not on the calendar.
+  **强制确认** path and logs `force_confirm_outside_rth=true`. **启动**
+  defaults to 24-hour (`rth_only` off) unless the saved task sets it on.
+  The task midline changes only when the form is edited. NYSE holidays
+  are not on the calendar.
 - **对账** is a log line in `.web/reconcile.json`. It does not flatten
   on-chain positions.
 - **self_t2 display accrual is 0.54 bps** (`0.9 × 0.50 × 1.20`), gross, not

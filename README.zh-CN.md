@@ -70,8 +70,8 @@ python3 -m web
 只监听 <http://127.0.0.1:8765>。打开页面不会自动武装实盘，密钥也不会发到浏览器。
 Dexter 的点击路径、Decision Card 默认值（中枢 -1.7、带宽 ±1.0、单笔与单边上限 $10、
 self_t2 应计约 0.54 bps 标记未到账）见 [MVP.md](MVP.md)。**启动**仍然只跑
-`--record-only`。美股 RTH 内一次启动即武装；RTH 外第一次只显示 **强制启动**，
-第二次才武装。**确认**才下单：美股 RTH 内一次确认走 `Engine.execute_confirmed`；
+`--record-only`。新建任务默认关闭「仅美国 RTH」，RTH 内外一次启动即武装。
+任务显式打开该开关时，RTH 外第一次只显示 **强制启动**，第二次才武装。**确认**才下单：美股 RTH 内一次确认走 `Engine.execute_confirmed`；
 RTH 外必须再点一次 **强制确认**。命令行实盘不变：
 `python3 main.py --symbol SNDK --hedge lighter`。
 

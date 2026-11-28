@@ -81,7 +81,10 @@ def test_decision_card_defaults_and_warning():
     assert spec["manual_confirm"] is True
     assert spec["auto_confirm"] is False
     assert spec["sizing_mode"] == "cash"
-    assert spec["rth_only"] is True
+    assert spec["rth_only"] is False
+    kept = normalize_task({"rth_only": True})
+    assert kept["rth_only"] is True
+    assert kept["auto_confirm"] is False
     assert abs(ACCRUAL_BPS - 0.54) < 1e-9
     assert decision_warnings(spec) == []
     shifted = normalize_task({"midline_bps": 0})
@@ -381,6 +384,42 @@ def test_inside_rth_and_record_skip_force_start(tmp_path, monkeypatch):
     assert len(record_spawned) == 1
 
 
+def test_omitted_rth_only_arms_outside_rth_without_force(tmp_path, monkeypatch):
+    sess = _session(tmp_path, OUTSIDE)
+    saved = sess.save_task({"mode": "live", "manual_confirm": True})
+    assert saved["rth_only"] is False
+    assert saved["auto_confirm"] is False
+    spawned = _fake_spawn(sess, monkeypatch)
+    info = sess.start()
+    assert info["needs_force_start"] is False
+    assert info["live_armed"] is True
+    assert info["force_start_outside_rth"] is False
+    assert len(spawned) == 1
+
+    stored = _session(tmp_path / "stored", OUTSIDE)
+    stored.save_task({
+        "mode": "live", "manual_confirm": True, "rth_only": True,
+    })
+    spec = stored.task()
+    spec.pop("rth_only")
+    assert stored._outside_live_gate(spec) is False
+    assert stored._public_task(spec)["rth_only"] is False
+    spec["rth_only"] = True
+    assert stored._outside_live_gate(spec) is True
+    assert stored._public_task(spec)["rth_only"] is True
+
+    card = _session(tmp_path / "card", OUTSIDE)
+    _arm(card)
+    bare = card.task()
+    bare.pop("rth_only")
+    card._write_json(card.task_path, bare)
+    pending = card.queue()["pending"]
+    card.refresh_proposal = lambda latest: pending
+    payload = card.pending_payload(None)
+    assert payload["rth_only"] is False
+    assert payload["force_required"] is True
+
+
 def test_http_force_start_outside_rth(tmp_path):
     pytest.importorskip("fastapi")
     from fastapi.testclient import TestClient
@@ -551,6 +590,8 @@ def test_manual_confirm_required_and_no_silent_fire(tmp_path):
     created = plain.save_task({})
     assert created["mode"] == "record"
     assert created["live_armed"] is False
+    assert created["rth_only"] is False
+    assert created["auto_confirm"] is False
     assert calls == []
 
 

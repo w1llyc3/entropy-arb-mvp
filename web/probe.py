@@ -118,7 +118,7 @@ def decision_defaults() -> dict:
         "sizing_mode": "cash",
         "margin_safety": MARGIN_SAFETY,
         "balance_safety": BALANCE_SAFETY,
-        "rth_only": True,
+        "rth_only": False,
         "mode": "record",
     }
 
@@ -206,7 +206,7 @@ def normalize_task(body: Optional[dict]) -> dict:
         raw.get("margin_safety", spec["margin_safety"]), "margin_safety")
     if not 0 < spec["margin_safety"] <= 1:
         raise ValueError("margin_safety must be in (0, 1]")
-    spec["rth_only"] = bool(raw["rth_only"]) if "rth_only" in raw else True
+    spec["rth_only"] = bool(raw["rth_only"]) if "rth_only" in raw else False
     # Fees and referral stay on the Decision Card even if the body tries
     # to overwrite them.
     spec["entropy_fee_bps"] = ENTROPY_FEE_BPS

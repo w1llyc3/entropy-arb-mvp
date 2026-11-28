@@ -126,8 +126,9 @@ feeds are fresh and the band is crossed.
 **Localhost panel.** `python3 -m web` serves http://127.0.0.1:8765 only.
 The Dexter click path is in [MVP.md](MVP.md). The page does not arm live
 trading by itself and does not receive API keys. **启动** always passes
-`--record-only`. Inside US RTH one click arms a live probe. Outside RTH
-the first click shows **强制启动** and does not spawn; the second click
+`--record-only`. New tasks default `rth_only` off, so one click arms a
+live probe inside or outside US RTH. When that flag is on, the first click
+outside US RTH shows **强制启动** and does not spawn; the second click
 arms. **确认** is a separate action: inside US RTH it sends one dual-leg
 order through `Engine.execute_confirmed`; outside RTH it requires a second
 click, **强制确认**. The CLI live command above is unchanged.
