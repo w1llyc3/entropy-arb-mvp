@@ -126,11 +126,13 @@ feeds are fresh and the band is crossed.
 **Localhost panel.** `python3 -m web` serves http://127.0.0.1:8765 only.
 The Dexter click path is in [MVP.md](MVP.md). The page does not arm live
 trading by itself and does not receive API keys. **启动** always passes
-`--record-only`. Inside US RTH one click arms a live probe. Outside RTH
-the first click shows **强制启动** and does not spawn; the second click
-arms. **确认** is a separate action: inside US RTH it sends one dual-leg
-order through `Engine.execute_confirmed`; outside RTH it requires a second
-click, **强制确认**. The CLI live command above is unchanged.
+`--record-only`. New tasks default `rth_only` off, so one click arms a
+live probe inside or outside US RTH. When that flag is on, the first click
+outside US RTH shows **强制启动** and does not spawn; the second click
+arms. A person clicking **确认** sends one dual-leg order through
+`Engine.execute_confirmed` inside US RTH; outside RTH that click still
+requires a second **强制确认**. Auto-confirm, described below, does not
+use that click. The CLI live command above is unchanged.
 
 The page draws a historical basis chart from `logs/minutes.csv` (Entropy
 and Lighter minute closes, `premium_close_bps`, task midline and ± bands)
@@ -140,6 +142,15 @@ the same picture to `.web/basis.png`.
 On Windows, `tools/run_web_watchdog.bat` keeps a single panel. A second
 copy exits. If 127.0.0.1:8765 is already listening or `/api/status` answers,
 it does not start another `python -m web`.
+
+`tools/run_web_8768.bat` is a separate helper for this probe on
+<http://127.0.0.1:8768> only (`python -m web --port 8768`). It does not
+start, restart, or stop whatever is already on 8765, 8766, 8767, or 8770.
+If 8768 is already healthy it does not spawn another panel. To hook it to
+Windows logon later, press Win+R, run `shell:startup`, and put a shortcut
+to that bat in the folder that opens. Task Scheduler can do the same: trigger
+"At log on", action is the bat, "Start in" is the repo root. The bat has
+no secrets.
 
 **Close-on-revert.** While both venues hold a symmetric arb (Entropy short
 and Lighter long, or the reverse), the panel watches premium against the
@@ -171,8 +182,14 @@ band, so it is not required to show a fresh 1.8 bps. Notional must
 sit at or under `auto_confirm_max_usd` (default = the order hard max).
 Optional daily notional and count caps live in `.web/auto_daily.json`.
 Books must be fresh, the probe must not be halted, and funding plus
-available must be readable. **Outside RTH, auto-confirm never takes the
-force path** — a person still has to click **强制确认**.
+available must be readable. **Auto-confirm can fire 24 hours**, including
+outside US RTH, and it still **defaults off**. An auto open or an auto
+close-on-revert does not wait for a second human **强制确认**. A person
+clicking **确认** outside RTH still gets that force-confirm step. The
+task midline stays nailed (no session auto-switch and no rolling midline).
+Close-on-revert can miss if premium never re-enters that nailed band; that
+is the existing band rule, not a new trading gate. Manual flatten stays
+human-confirmed only.
 
 **Sizing.** Cash mode keeps the order hard max. Margin mode sizes from
 free margin × leverage × a safety factor (default 0.80), then clips to

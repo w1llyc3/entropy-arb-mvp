@@ -59,10 +59,15 @@ def execute_admitted(req: dict) -> dict:
             raise RuntimeError("close requires a position qty")
         if close_qty <= 0:
             raise RuntimeError("close requires a position qty")
-    return asyncio.run(_route(req, confirm_id))
+    # ``order`` and ``position`` are locals of this function. ``_route``
+    # runs in its own scope, so the caps have to be passed in. Reading
+    # them there by name raised NameError before any venue send.
+    return asyncio.run(_route(req, confirm_id, order, position))
 
 
-async def _route(req: dict, confirm_id: str) -> dict:
+async def _route(req: dict, confirm_id: str, order: float, position: float) -> dict:
+    """Apply the admitted caps, then send. ``order`` and ``position`` are
+    the floats ``execute_admitted`` already checked."""
     root = Path(req["root"])
     if missing_live_env(root):
         return _idle(confirm_id, "credentials incomplete")

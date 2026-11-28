@@ -3,16 +3,18 @@
 Arming 探针实盘 never builds a live ``main.py`` command. The subprocess, when
 one is started, is record-only. A confirm admits an id and only then calls
 ``Engine.execute_confirmed`` (see ``web.live_exec``). Outside US RTH the
-first click does not send; a second 「强制确认」 is required.
+first human click does not send; a second 「强制确认」 is required.
+``auto_confirm`` does not use that click.
 
 A live symmetric book (Entropy short / Lighter long, or the reverse) is
 watched against the task band. When premium is back inside the band,
 inclusive of the edges, and stays there for ``persist_sec`` (3s), the
 panel proposes a reduce-only close. One leg failing still HALTs.
 
-``auto_confirm`` defaults off. When it is on, an open or a close is sent
-only inside RTH and only after the round-trip gate (default 1.8 bps, not
-the one-way 0.9). Outside RTH the force click stays human.
+``auto_confirm`` defaults off. When it is on, an open or a close-on-revert
+is sent at any clock time, including outside US RTH, after the round-trip
+gate (default 1.8 bps, not the one-way 0.9). The human force click stays
+on the manual confirm path.
 
 Manual flatten (手动清仓) is separate. It is allowed anytime, including
 outside RTH, while paused, and while halted, because it only reduces
@@ -323,7 +325,7 @@ class ProbeSession:
             "session_anchor": spec.get("session_anchor"),
             "session_switch_block": spec.get("session_switch_block"),
             "persist_sec": spec.get("persist_sec") or PERSIST_SEC,
-            "rth_only": bool(spec.get("rth_only", True)),
+            "rth_only": bool(spec.get("rth_only", False)),
             "mode": spec.get("mode"),
             "mode_label": "探针实盘" if spec.get("mode") == "live" else "只记录",
             "live_armed": bool(spec.get("live_armed")),
@@ -446,7 +448,7 @@ class ProbeSession:
         """Live arm with the RTH window on, and the clock is outside that window."""
         return bool(
             spec.get("mode") == "live"
-            and spec.get("rth_only", True)
+            and spec.get("rth_only", False)
             and not self.rth_now())
 
     def _hold_outside_start(self, spec: dict, force: bool) -> Optional[dict]:
@@ -861,11 +863,13 @@ class ProbeSession:
             spec, pending, rth=rth, tail=pending.get("tail_vs_median"))
         snap = session_snapshot(self._clock(), float(spec["midline_bps"]))
         block = self._block_reason()
-        # Outside RTH the card stays clickable. The first click only
+        # Outside RTH the human card stays clickable. The first click only
         # acknowledges the force card; the order waits for 「强制确认」.
+        # auto_confirm does not wait for that click. When its gates pass it
+        # sends the open or the close-on-revert at any clock time.
         payload["confirm_enabled"] = block is None and bool(spec.get("manual_confirm"))
         payload["block_reason"] = block
-        payload["rth_only"] = bool(spec.get("rth_only", True))
+        payload["rth_only"] = bool(spec.get("rth_only", False))
         payload["force_required"] = not rth
         payload["force_ack"] = bool(pending.get("force_ack"))
         payload["session"] = snap
@@ -878,9 +882,7 @@ class ProbeSession:
         payload["auto_confirm"] = bool(spec.get("auto_confirm"))
         payload["auto_blocked"] = None
         if spec.get("auto_confirm"):
-            if not rth:
-                payload["auto_blocked"] = "非 RTH：自动确认不会强制发单"
-            elif not payload["confirm_enabled"]:
+            if not payload["confirm_enabled"]:
                 payload["auto_blocked"] = block
             elif gate["ok"]:
                 if self._auto_fire(spec, pending):
@@ -1603,10 +1605,10 @@ class ProbeSession:
         out["gaps"] = [
             "启动探针实盘仍只拉起 --record-only 记录进程。下单只发生在已承认的确认单上，并走 Engine.execute_confirmed。",
             "对称持仓（Entropy 空 / Lighter 多，或相反）时，溢价回到任务带宽内（含边界）并持续 persist_sec（3 秒）才提出只减仓平仓。不是碰到中枢才平。",
-            "自动确认默认关闭。打开后，开仓和平仓都要过往返门槛（Entropy 开+平约 1.8 bps，不是单边 0.9），且非 RTH 不会自动走强制确认。",
+            "自动确认默认关闭。打开后，开仓和回归平仓在任何钟点都可发，仍要过往返门槛（Entropy 开+平约 1.8 bps，不是单边 0.9）。人工点击在非 RTH 仍要再点「强制确认」。任务中枢保持不动；溢价若不回到该带宽，回归平仓不会出现。",
             "保证金缩放只在两边都读到可用保证金和杠杆时启用，并受单笔硬顶约束。缺失则拒绝，不拿现金名义冒充。",
-            "非美股 RTH 不禁用确认，但必须先看强制确认卡，再点「强制确认」才会发单。",
-            "非美股 RTH 启动探针实盘不会直接武装：第一次返回强制启动卡，第二次带 force_start_outside_rth 才会武装。只记录不设这道门。",
+            "非美股 RTH 不禁用人工确认，但人工点击必须先看强制确认卡，再点「强制确认」才会发单。自动确认不走这第二次点击。",
+            "任务打开「仅美国 RTH」时，非美股 RTH 启动探针实盘不会直接武装：第一次返回强制启动卡，第二次带 force_start_outside_rth 才会武装。新建任务默认关闭这道门。只记录不设这道门。",
             "实盘武装后，时段边界且两边空仓才会把中枢切到该时段。有仓或持仓未读到则暂停新开仓，中枢不动。平仓和手动清仓不受这道门挡住。",
             "现金模式：单笔至少 $10.50，且不超过较小可用 × 0.9。任一可用读不到就拒绝，不猜测余额。",
             "对账只记一条请求，不会做链上持仓同步。",

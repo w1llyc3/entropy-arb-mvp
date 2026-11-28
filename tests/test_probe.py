@@ -81,7 +81,10 @@ def test_decision_card_defaults_and_warning():
     assert spec["manual_confirm"] is True
     assert spec["auto_confirm"] is False
     assert spec["sizing_mode"] == "cash"
-    assert spec["rth_only"] is True
+    assert spec["rth_only"] is False
+    kept = normalize_task({"rth_only": True})
+    assert kept["rth_only"] is True
+    assert kept["auto_confirm"] is False
     assert abs(ACCRUAL_BPS - 0.54) < 1e-9
     assert decision_warnings(spec) == []
     shifted = normalize_task({"midline_bps": 0})
@@ -381,6 +384,42 @@ def test_inside_rth_and_record_skip_force_start(tmp_path, monkeypatch):
     assert len(record_spawned) == 1
 
 
+def test_omitted_rth_only_arms_outside_rth_without_force(tmp_path, monkeypatch):
+    sess = _session(tmp_path, OUTSIDE)
+    saved = sess.save_task({"mode": "live", "manual_confirm": True})
+    assert saved["rth_only"] is False
+    assert saved["auto_confirm"] is False
+    spawned = _fake_spawn(sess, monkeypatch)
+    info = sess.start()
+    assert info["needs_force_start"] is False
+    assert info["live_armed"] is True
+    assert info["force_start_outside_rth"] is False
+    assert len(spawned) == 1
+
+    stored = _session(tmp_path / "stored", OUTSIDE)
+    stored.save_task({
+        "mode": "live", "manual_confirm": True, "rth_only": True,
+    })
+    spec = stored.task()
+    spec.pop("rth_only")
+    assert stored._outside_live_gate(spec) is False
+    assert stored._public_task(spec)["rth_only"] is False
+    spec["rth_only"] = True
+    assert stored._outside_live_gate(spec) is True
+    assert stored._public_task(spec)["rth_only"] is True
+
+    card = _session(tmp_path / "card", OUTSIDE)
+    _arm(card)
+    bare = card.task()
+    bare.pop("rth_only")
+    card._write_json(card.task_path, bare)
+    pending = card.queue()["pending"]
+    card.refresh_proposal = lambda latest: pending
+    payload = card.pending_payload(None)
+    assert payload["rth_only"] is False
+    assert payload["force_required"] is True
+
+
 def test_http_force_start_outside_rth(tmp_path):
     pytest.importorskip("fastapi")
     from fastapi.testclient import TestClient
@@ -551,6 +590,8 @@ def test_manual_confirm_required_and_no_silent_fire(tmp_path):
     created = plain.save_task({})
     assert created["mode"] == "record"
     assert created["live_armed"] is False
+    assert created["rth_only"] is False
+    assert created["auto_confirm"] is False
     assert calls == []
 
 
@@ -588,6 +629,68 @@ def test_fee_mismatch_stops_further_confirms(tmp_path):
 def test_route_refuses_without_confirm_id():
     with pytest.raises(RuntimeError, match="confirm id"):
         execute_admitted({})
+
+
+def test_execute_admitted_passes_caps_into_route(tmp_path, monkeypatch):
+    """Open and reduce-only both reach the engine with the admitted caps.
+
+    ``_route`` used to read ``order`` and ``position`` from the enclosing
+    function and raised NameError before any venue send. Construction of
+    the engine is the last step this test allows.
+    """
+    import yaml
+    from entropy_arb.engine import Engine
+    from web.probe import normalize_task, probe_config_dict
+
+    _write_env(tmp_path)
+    web = tmp_path / ".web"
+    web.mkdir()
+    (web / "probe.yaml").write_text(
+        yaml.safe_dump(probe_config_dict(normalize_task({})), sort_keys=False),
+        encoding="utf-8")
+    seen = []
+
+    def _init(self, cfg, record_only=False):
+        seen.append({
+            "order": cfg.max_order_notional,
+            "entropy_cap": cfg.entropy.cap_usd,
+            "hedge_cap": cfg.hedge.cap_usd,
+            "record_only": record_only,
+        })
+        raise RuntimeError("stop before venue")
+
+    def _no_session(*_args, **_kwargs):
+        raise AssertionError("refusing to open a client session")
+
+    monkeypatch.setattr(Engine, "__init__", _init)
+    monkeypatch.setattr("web.live_exec.aiohttp.ClientSession", _no_session)
+
+    def _run(reduce_only, **extra):
+        req = {
+            "confirm_id": "cid-close" if reduce_only else "cid-open",
+            "root": str(tmp_path),
+            "direction": "sell_entropy",
+            "order_notional_usd": 12.5,
+            "max_position_usd": 16.0,
+            "reduce_only": reduce_only,
+        }
+        req.update(extra)
+        with pytest.raises(RuntimeError, match="stop before venue"):
+            execute_admitted(req)
+
+    _run(False)
+    _run(True, close_qty=0.02)
+    _run(True, flatten_kind="legs", flatten_legs=[
+        {"venue": "entropy", "qty": 0.01, "is_buy": True},
+    ])
+    assert seen == [
+        {"order": 12.5, "entropy_cap": 16.0, "hedge_cap": 16.0,
+         "record_only": False},
+        {"order": 12.5, "entropy_cap": 16.0, "hedge_cap": 16.0,
+         "record_only": False},
+        {"order": 12.5, "entropy_cap": 16.0, "hedge_cap": 16.0,
+         "record_only": False},
+    ]
 
 
 def test_record_argv_stays_record_only_and_probe_yaml_loads(tmp_path):
@@ -965,6 +1068,74 @@ def test_auto_confirm_blocked_without_round_trip_gate(tmp_path):
         daily_max_notional=None, daily_max_count=None)
     assert passed["ok"] is True
     assert passed["round_trip_net_bps"] == pytest.approx(0.2)
+    # Clock time is not an auto gate. The same edge passes outside RTH.
+    outside_gate = evaluate_auto_gates(
+        intent="open", pre_fee_edge_bps=2.0, entry_pre_fee_bps=None,
+        measured_fee_bps=None, notional_usd=10, auto_confirm_max_usd=10,
+        fresh=True, halted=False, rth=False,
+        funding_entropy=0.0001, funding_hedge=0.0,
+        available_entropy=25, available_lighter=40,
+        available_need_entropy=10, available_need_lighter=10,
+        daily_notional=0, daily_count=0,
+        daily_max_notional=None, daily_max_count=None)
+    assert outside_gate["ok"] is True
+    assert outside_gate["rth"] is False
+    # A close uses the stored entry edge, not the live (inside-band) print.
+    close_gate = evaluate_auto_gates(
+        intent="close", pre_fee_edge_bps=-1.7, entry_pre_fee_bps=2.0,
+        measured_fee_bps=None, notional_usd=10, auto_confirm_max_usd=10,
+        fresh=True, halted=False, rth=False,
+        funding_entropy=0.0001, funding_hedge=0.0,
+        available_entropy=0, available_lighter=0,
+        available_need_entropy=0, available_need_lighter=0,
+        daily_notional=0, daily_count=0,
+        daily_max_notional=None, daily_max_count=None)
+    assert close_gate["ok"] is True
+    assert close_gate["round_trip_net_bps"] == pytest.approx(0.2)
+    halted_gate = evaluate_auto_gates(
+        intent="open", pre_fee_edge_bps=2.0, entry_pre_fee_bps=None,
+        measured_fee_bps=None, notional_usd=10, auto_confirm_max_usd=10,
+        fresh=True, halted=True, rth=False,
+        funding_entropy=0.0001, funding_hedge=0.0,
+        available_entropy=25, available_lighter=40,
+        available_need_entropy=10, available_need_lighter=10,
+        daily_notional=0, daily_count=0,
+        daily_max_notional=None, daily_max_count=None)
+    assert halted_gate["ok"] is False
+    assert halted_gate["reason"] == "HALT"
+    stale_gate = evaluate_auto_gates(
+        intent="open", pre_fee_edge_bps=2.0, entry_pre_fee_bps=None,
+        measured_fee_bps=None, notional_usd=10, auto_confirm_max_usd=10,
+        fresh=False, halted=False, rth=False,
+        funding_entropy=0.0001, funding_hedge=0.0,
+        available_entropy=25, available_lighter=40,
+        available_need_entropy=10, available_need_lighter=10,
+        daily_notional=0, daily_count=0,
+        daily_max_notional=None, daily_max_count=None)
+    assert stale_gate["ok"] is False
+    assert stale_gate["reason"] == "books not fresh"
+    capped_gate = evaluate_auto_gates(
+        intent="open", pre_fee_edge_bps=2.0, entry_pre_fee_bps=None,
+        measured_fee_bps=None, notional_usd=11, auto_confirm_max_usd=10.5,
+        fresh=True, halted=False, rth=False,
+        funding_entropy=0.0001, funding_hedge=0.0,
+        available_entropy=25, available_lighter=40,
+        available_need_entropy=11, available_need_lighter=11,
+        daily_notional=0, daily_count=0,
+        daily_max_notional=None, daily_max_count=None)
+    assert capped_gate["ok"] is False
+    assert "auto_confirm_max_usd" in capped_gate["reason"]
+    daily_gate = evaluate_auto_gates(
+        intent="open", pre_fee_edge_bps=2.0, entry_pre_fee_bps=None,
+        measured_fee_bps=None, notional_usd=10, auto_confirm_max_usd=10,
+        fresh=True, halted=False, rth=False,
+        funding_entropy=0.0001, funding_hedge=0.0,
+        available_entropy=25, available_lighter=40,
+        available_need_entropy=10, available_need_lighter=10,
+        daily_notional=10, daily_count=0,
+        daily_max_notional=15, daily_max_count=None)
+    assert daily_gate["ok"] is False
+    assert daily_gate["reason"] == "daily notional cap"
     no_entry = evaluate_auto_gates(
         intent="close", pre_fee_edge_bps=0.0, entry_pre_fee_bps=None,
         measured_fee_bps=None, notional_usd=10, auto_confirm_max_usd=10,
@@ -1011,11 +1182,16 @@ def test_auto_confirm_blocked_without_round_trip_gate(tmp_path):
     out_calls = []
     outside.executor = lambda req: out_calls.append(req) or _flat_result(req)
     outside.now = lambda: OUTSIDE
-    _live(outside, auto_confirm=True)
-    huge = _minute(OUTSIDE, premium=5.0, sell=8.0, buy=-4.0)
-    held = outside.pending_payload(huge)
+    _live(outside, auto_confirm=True, rth_only=False)
+    # One-way net clears the band, round-trip does not. Auto stays quiet
+    # outside RTH for the fee gate, and a human click still force-confirms.
+    thin_out = _minute(OUTSIDE, premium=5.0, sell=1.2, buy=-4.0)
+    held = outside.pending_payload(thin_out)
     assert held is not None
-    assert "非 RTH" in held["auto_blocked"]
+    assert held["force_required"] is True
+    assert held["rth"] is False
+    assert "非 RTH：自动确认不会强制发单" not in (held.get("auto_blocked") or "")
+    assert "0.9" in held["auto_blocked"]
     assert out_calls == []
     first = outside.admit_confirm(held)
     assert first["needs_force_confirm"] is True
@@ -1023,7 +1199,146 @@ def test_auto_confirm_blocked_without_round_trip_gate(tmp_path):
     second = outside.admit_confirm(dict(held, force_confirm=True))
     assert second["sent"] is True
     assert second["force_confirm_outside_rth"] is True
+    assert second["auto_confirm"] is False
     assert len(out_calls) == 1
+    huge = _minute(OUTSIDE, premium=5.0, sell=8.0, buy=-4.0)
+    fired_out = outside.pending_payload(huge)
+    assert fired_out is None
+    assert len(out_calls) == 2
+    assert out_calls[1]["auto_confirm"] is True
+    assert out_calls[1]["intent"] == "open"
+    assert out_calls[1]["force_confirm_outside_rth"] is False
+
+
+def test_auto_confirm_opens_and_closes_outside_rth(tmp_path):
+    """Auto open and close-on-revert fire on a weekend clock when gates pass.
+
+    The close is judged on the entry edge stored at the open fill. The live
+    premium is inside the nailed band, which would fail the round-trip gate
+    on its own. The task midline stays -1.7.
+    """
+    clock = {"t": WEEKEND}
+    book = {"ent": 0.0, "lig": 0.0}
+    calls = []
+
+    def reader():
+        return {
+            "creds": {"entropy": True, "lighter": True},
+            "entropy": {"available": 25.0, "position": book["ent"],
+                        "isolated": True, "leverage": 10},
+            "lighter": {"available": 40.0, "position": book["lig"],
+                        "isolated": True, "leverage": 10},
+            "note": None,
+        }
+
+    sess = ProbeSession(
+        tmp_path, RecorderControl(tmp_path), now=lambda: clock["t"],
+        account_reader=reader,
+        executor=lambda req: calls.append(req) or _flat_result(req))
+    _write_env(tmp_path)
+    created = sess.save_task({"mode": "live"})
+    assert created["auto_confirm"] is False
+    assert created["rth_only"] is False
+    _live(sess, auto_confirm=True, rth_only=False)
+    assert sess.rth_now() is False
+    rich = _minute(clock["t"], premium=5.0, sell=8.0, buy=-4.0)
+    assert sess.pending_payload(rich) is None
+    assert len(calls) == 1
+    assert calls[0]["auto_confirm"] is True
+    assert calls[0]["intent"] == "open"
+    assert calls[0]["reduce_only"] is False
+    assert calls[0]["force_confirm_outside_rth"] is False
+    assert sess._entry()["pre_fee_edge_bps"] == pytest.approx(8.0)
+    assert sess.task()["midline_bps"] == pytest.approx(-1.7)
+
+    book["ent"] = -0.02
+    book["lig"] = 0.02
+    inside = _minute(clock["t"], premium=-1.7, sell=0.2, buy=0.2)
+    assert sess.pending_payload(inside) is None
+    assert len(calls) == 1
+    clock["t"] = WEEKEND + 3.0
+    inside["minute_ts"] = clock["t"]
+    assert sess.pending_payload(inside) is None
+    assert len(calls) == 2
+    assert calls[1]["auto_confirm"] is True
+    assert calls[1]["intent"] == "close"
+    assert calls[1]["reduce_only"] is True
+    assert calls[1]["close_qty"] == pytest.approx(0.02)
+    assert calls[1]["force_confirm_outside_rth"] is False
+    assert sess.task()["midline_bps"] == pytest.approx(-1.7)
+    assert sess._entry() == {}
+
+
+def test_auto_confirm_outside_rth_refuses_halt_stale_and_cap(tmp_path):
+    rich = dict(premium=5.0, sell=8.0, buy=-4.0)
+
+    stale_calls = []
+    stale = _session(tmp_path / "stale", OUTSIDE, calls=stale_calls)
+    _live(stale, auto_confirm=True, rth_only=False)
+    old = _minute(OUTSIDE - 1000, **rich)
+    held = stale.pending_payload(old)
+    assert held is not None
+    assert held["auto_blocked"] == "books not fresh"
+    assert held["force_required"] is True
+    assert stale_calls == []
+
+    halt_calls = []
+    halted = _session(tmp_path / "halt", OUTSIDE, calls=halt_calls)
+    _live(halted, auto_confirm=True, rth_only=False)
+    risk = halted.risk()
+    risk["halted"] = True
+    risk["halt_reason"] = "single-leg fill"
+    risk["net_base"] = 0.02
+    halted._save_risk(risk)
+    blocked = halted.pending_payload(_minute(OUTSIDE, **rich))
+    assert blocked is not None
+    assert "HALT" in (blocked.get("auto_blocked") or "")
+    assert halt_calls == []
+
+    cap_calls = []
+    capped = _session(tmp_path / "cap", OUTSIDE, calls=cap_calls)
+    _live(capped, auto_confirm=True, rth_only=False,
+          auto_confirm_max_usd=10.5)
+    over = capped.pending_payload(_minute(OUTSIDE, **rich))
+    assert over is not None
+    assert "auto_confirm_max_usd" in (over.get("auto_blocked") or "")
+    assert cap_calls == []
+
+
+def test_auto_confirm_does_not_flatten(tmp_path):
+    calls = []
+    sess = ProbeSession(
+        tmp_path, RecorderControl(tmp_path), now=lambda: WEEKEND,
+        account_reader=lambda: _positions(-0.007, 0.007),
+        executor=lambda req: calls.append(req) or _flat_result(req))
+    _write_env(tmp_path)
+    _live(sess, auto_confirm=True, rth_only=False)
+    # Premium sits outside the nailed band, so close-on-revert does not arm.
+    latest = _minute(WEEKEND, premium=5.0, sell=8.0, buy=-4.0)
+    assert sess.pending_payload(latest) is None
+    assert sess.pending_payload(latest) is None
+    offer = sess.flatten_offer(latest)
+    assert offer["available"] is True
+    assert offer["reduce_only"] is True
+    assert calls == []
+    assert all(req.get("intent") != "flatten" for req in calls)
+
+
+def test_explicit_rth_only_start_gate_still_blocks_outside_rth(tmp_path, monkeypatch):
+    """24h auto-confirm does not remove the optional rth_only arm gate."""
+    sess = _session(tmp_path, WEEKEND)
+    sess.save_task({
+        "mode": "live", "manual_confirm": True, "rth_only": True,
+        "auto_confirm": True,
+    })
+    spawned = _fake_spawn(sess, monkeypatch)
+    first = sess.start()
+    assert first["needs_force_start"] is True
+    assert first["live_armed"] is False
+    assert first["running"] is False
+    assert spawned == []
+    assert sess.task()["rth_only"] is True
+    assert sess.task()["auto_confirm"] is True
 
 
 def test_sizing_uses_margin_when_present_and_refuses_when_missing():
