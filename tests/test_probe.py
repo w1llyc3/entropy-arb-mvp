@@ -631,6 +631,68 @@ def test_route_refuses_without_confirm_id():
         execute_admitted({})
 
 
+def test_execute_admitted_passes_caps_into_route(tmp_path, monkeypatch):
+    """Open and reduce-only both reach the engine with the admitted caps.
+
+    ``_route`` used to read ``order`` and ``position`` from the enclosing
+    function and raised NameError before any venue send. Construction of
+    the engine is the last step this test allows.
+    """
+    import yaml
+    from entropy_arb.engine import Engine
+    from web.probe import normalize_task, probe_config_dict
+
+    _write_env(tmp_path)
+    web = tmp_path / ".web"
+    web.mkdir()
+    (web / "probe.yaml").write_text(
+        yaml.safe_dump(probe_config_dict(normalize_task({})), sort_keys=False),
+        encoding="utf-8")
+    seen = []
+
+    def _init(self, cfg, record_only=False):
+        seen.append({
+            "order": cfg.max_order_notional,
+            "entropy_cap": cfg.entropy.cap_usd,
+            "hedge_cap": cfg.hedge.cap_usd,
+            "record_only": record_only,
+        })
+        raise RuntimeError("stop before venue")
+
+    def _no_session(*_args, **_kwargs):
+        raise AssertionError("refusing to open a client session")
+
+    monkeypatch.setattr(Engine, "__init__", _init)
+    monkeypatch.setattr("web.live_exec.aiohttp.ClientSession", _no_session)
+
+    def _run(reduce_only, **extra):
+        req = {
+            "confirm_id": "cid-close" if reduce_only else "cid-open",
+            "root": str(tmp_path),
+            "direction": "sell_entropy",
+            "order_notional_usd": 12.5,
+            "max_position_usd": 16.0,
+            "reduce_only": reduce_only,
+        }
+        req.update(extra)
+        with pytest.raises(RuntimeError, match="stop before venue"):
+            execute_admitted(req)
+
+    _run(False)
+    _run(True, close_qty=0.02)
+    _run(True, flatten_kind="legs", flatten_legs=[
+        {"venue": "entropy", "qty": 0.01, "is_buy": True},
+    ])
+    assert seen == [
+        {"order": 12.5, "entropy_cap": 16.0, "hedge_cap": 16.0,
+         "record_only": False},
+        {"order": 12.5, "entropy_cap": 16.0, "hedge_cap": 16.0,
+         "record_only": False},
+        {"order": 12.5, "entropy_cap": 16.0, "hedge_cap": 16.0,
+         "record_only": False},
+    ]
+
+
 def test_record_argv_stays_record_only_and_probe_yaml_loads(tmp_path):
     sess = _session(tmp_path, INSIDE)
     saved = sess.save_task({})
