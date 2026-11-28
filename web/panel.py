@@ -4,7 +4,8 @@ Binds nowhere by itself. ``python3 -m web`` listens on 127.0.0.1 only.
 Secrets stay in the server ``.env`` and are scrubbed from every response.
 Starting the panel does not arm live trading. Confirm admits an id and then
 calls ``Engine.execute_confirmed``. Outside US RTH that send waits for a
-second 「强制确认」. Arming outside US RTH waits for a second 「强制启动」.
+second 「强制确认」. Arming outside US RTH waits for a second 「强制启动」
+only when the task has ``rth_only`` on; a new task defaults that flag off.
 Manual flatten (``POST /api/flatten``) is reduce-only and is allowed
 outside RTH without that second click; a person still confirms the modal.
 """
@@ -75,7 +76,7 @@ class TaskIn(BaseModel):
     auto_daily_max_count: Optional[float] = None
     sizing_mode: str = "cash"
     margin_safety: float = 0.80
-    rth_only: bool = True
+    rth_only: bool = False
 
 
 class ConfirmIn(BaseModel):

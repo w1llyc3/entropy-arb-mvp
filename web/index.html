@@ -592,7 +592,7 @@
       <div class="checks">
         <label><input id="f-confirm" type="checkbox" checked> 需要人工确认</label>
         <label><input id="f-auto" type="checkbox"> 自动确认（默认关）</label>
-        <label><input id="f-rth" type="checkbox" checked> 仅美国 RTH 直接武装；非 RTH 需强制启动（America/New_York 09:30–16:00，周一至周五）</label>
+        <label><input id="f-rth" type="checkbox"> 仅美国 RTH 直接武装；非 RTH 需强制启动（America/New_York 09:30–16:00，周一至周五）</label>
       </div>
       <p class="hint">自动确认按往返费率：Entropy 开仓 + 平仓约 1.8 bps，不是单边 0.9。非 RTH 不会自动走强制确认。名义不超过自动上限（默认等于单笔硬顶）。日名义 / 日次数留空表示不设上限。</p>
       <div class="grid">
@@ -815,7 +815,7 @@ function openCreate(task) {
   $("f-day-n").value = t.auto_daily_max_count != null ? t.auto_daily_max_count : "";
   $("f-size").value = t.sizing_mode === "margin" ? "margin" : "cash";
   $("f-safety").value = t.margin_safety != null ? t.margin_safety : 0.8;
-  $("f-rth").checked = t.rth_only !== false;
+  $("f-rth").checked = t.rth_only === true;
   applyModeButtons();
   deviationWarning();
   $("create-save").textContent = task ? "保存任务" : "创建任务";

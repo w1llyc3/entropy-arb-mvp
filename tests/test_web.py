@@ -298,7 +298,7 @@ BUY entropy net p50: +3.10 bps
 def test_panel_pages_and_routes(tmp_path):
     pytest.importorskip("fastapi")
     from fastapi.testclient import TestClient
-    from web.panel import create_app
+    from web.panel import TaskIn, create_app
 
     app = create_app(tmp_path)
     paths = {getattr(route, "path", None) for route in app.routes}
@@ -321,6 +321,10 @@ def test_panel_pages_and_routes(tmp_path):
         assert "async function refreshBasis" in html
         assert "/api/basis" in html
         assert "force_start_outside_rth" in html
+        assert 'id="f-rth" type="checkbox"' in html
+        assert 'id="f-rth" type="checkbox" checked' not in html
+        assert "t.rth_only === true" in html
+        assert "t.rth_only !== false" not in html
         assert "/api/confirm/cancel" in html
         assert "状态请求失败" in html
         assert 'class="modal-back" <div' not in html
@@ -350,6 +354,12 @@ def test_panel_pages_and_routes(tmp_path):
         status = client.get("/api/status").json()
         assert status["running"] is False
         assert status["minutes_collected"] == 0
+        probe = client.get("/api/probe").json()
+        assert probe["rth_only"] is False
+        assert probe["auto_confirm"] is False
+        assert probe["midline_bps"] == -1.7
+        assert TaskIn().rth_only is False
+        assert TaskIn().auto_confirm is False
         assert status["csv_path"] == "logs/minutes.csv"
         bad = client.post("/api/start", json={"symbol": "SNDK", "hedge": "binance"})
         assert bad.status_code == 400

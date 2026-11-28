@@ -323,7 +323,7 @@ class ProbeSession:
             "session_anchor": spec.get("session_anchor"),
             "session_switch_block": spec.get("session_switch_block"),
             "persist_sec": spec.get("persist_sec") or PERSIST_SEC,
-            "rth_only": bool(spec.get("rth_only", True)),
+            "rth_only": bool(spec.get("rth_only", False)),
             "mode": spec.get("mode"),
             "mode_label": "探针实盘" if spec.get("mode") == "live" else "只记录",
             "live_armed": bool(spec.get("live_armed")),
@@ -446,7 +446,7 @@ class ProbeSession:
         """Live arm with the RTH window on, and the clock is outside that window."""
         return bool(
             spec.get("mode") == "live"
-            and spec.get("rth_only", True)
+            and spec.get("rth_only", False)
             and not self.rth_now())
 
     def _hold_outside_start(self, spec: dict, force: bool) -> Optional[dict]:
@@ -865,7 +865,7 @@ class ProbeSession:
         # acknowledges the force card; the order waits for 「强制确认」.
         payload["confirm_enabled"] = block is None and bool(spec.get("manual_confirm"))
         payload["block_reason"] = block
-        payload["rth_only"] = bool(spec.get("rth_only", True))
+        payload["rth_only"] = bool(spec.get("rth_only", False))
         payload["force_required"] = not rth
         payload["force_ack"] = bool(pending.get("force_ack"))
         payload["session"] = snap
@@ -1606,7 +1606,7 @@ class ProbeSession:
             "自动确认默认关闭。打开后，开仓和平仓都要过往返门槛（Entropy 开+平约 1.8 bps，不是单边 0.9），且非 RTH 不会自动走强制确认。",
             "保证金缩放只在两边都读到可用保证金和杠杆时启用，并受单笔硬顶约束。缺失则拒绝，不拿现金名义冒充。",
             "非美股 RTH 不禁用确认，但必须先看强制确认卡，再点「强制确认」才会发单。",
-            "非美股 RTH 启动探针实盘不会直接武装：第一次返回强制启动卡，第二次带 force_start_outside_rth 才会武装。只记录不设这道门。",
+            "任务打开「仅美国 RTH」时，非美股 RTH 启动探针实盘不会直接武装：第一次返回强制启动卡，第二次带 force_start_outside_rth 才会武装。新建任务默认关闭这道门。只记录不设这道门。",
             "实盘武装后，时段边界且两边空仓才会把中枢切到该时段。有仓或持仓未读到则暂停新开仓，中枢不动。平仓和手动清仓不受这道门挡住。",
             "现金模式：单笔至少 $10.50，且不超过较小可用 × 0.9。任一可用读不到就拒绝，不猜测余额。",
             "对账只记一条请求，不会做链上持仓同步。",
